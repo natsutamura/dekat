@@ -13,6 +13,9 @@ const S = {
   settings: { theme: "light", accent: "#0b84ff", bubble_in: "", bubble_out: "", radius: 18, scale: 1 },
   typing: new Map(),
   filter: "",
+  // Draft per percakapan (in-memory): ketikan belum terkirim tidak ikut pindah
+  // saat user membuka chat lain.
+  drafts: new Map(),
 };
 
 function baseTitle() { return "Dekat" + (S.me ? " — " + S.me.name : ""); }
@@ -113,14 +116,51 @@ function avatarEl(name, extra = "", group = false, photo = null) {
   return a;
 }
 
-/** Foto avatar peer dari daftar peer (kalau ada). */
-function peerPhoto(id) {
-  const p = S.peers.find((x) => x.id === id);
+/**
+ * Peer live untuk sebuah thread DM. Dipakai supaya nama & avatar selalu
+ * mengikuti profil peer terkini (bukan snapshot saat thread dibuat), dan
+ * tidak jatuh ke default hanya karena `S.peers` sempat belum memuat peer.
+ */
+function livePeerFor(thread) {
+  if (!thread || thread.kind !== "dm") return null;
+  return S.peers.find((p) => p.id === thread.id) || null;
+}
+function threadName(t) {
+  const p = livePeerFor(t);
+  return (p && p.name) || t.name;
+}
+function threadPhoto(t) {
+  const p = livePeerFor(t);
   return (p && p.avatar) || null;
 }
+
+/**
+ * Gabungkan daftar peer baru dengan yang lama, pertahankan nama/avatar terakhir
+ * kalau payload sesaat belum membawanya. Ini mencegah avatar/nama berkedip ke
+ * default saat event peers datang berurutan (PeerUp/Status/Down/Profile).
+ */
+function mergePeers(incoming) {
+  const prev = new Map(S.peers.map((p) => [p.id, p]));
+  return (incoming || []).map((p) => {
+    const old = prev.get(p.id) || {};
+    return {
+      ...p,
+      name: p.name || old.name || String(p.id).slice(0, 6),
+      avatar: p.avatar || old.avatar || null,
+    };
+  });
+}
+
 function statusDot(status, online = true) {
   const d = h("span", "dot " + (online ? status || "online" : "offline"));
   return d;
+}
+/** Bungkus avatar + dot status; dot di luar .avatar supaya tidak ter-clip. */
+function avatarWithDot(av, dot) {
+  const wrap = h("div", "avatar-wrap");
+  wrap.appendChild(av);
+  if (dot) wrap.appendChild(dot);
+  return wrap;
 }
 const pad = (n) => String(n).padStart(2, "0");
 function fmtTime(ts) {
@@ -180,8 +220,10 @@ function renderMe() {
     av.classList.remove("has-photo");
   }
   av.style.background = `linear-gradient(160deg,#0a84ff,#5e5ce6)`;
-  if (dot) av.appendChild(dot);
   const st = S.me.status || "online";
+  // Dot status sekarang sibling di luar avatar (lihat .avatar-wrap), jadi tidak
+  // ikut terhapus saat avatar diganti dan tidak ter-clip oleh overflow:hidden.
+  if (dot) dot.className = "dot " + st;
   $("me-status-dot").style.background = `var(--${st === "dnd" ? "dnd" : st})`;
   $("me-status-text").textContent = STATUS_LABEL[st] || "Online";
 }
@@ -194,7 +236,7 @@ function renderThreads() {
   const ul = $("threads");
   ul.innerHTML = "";
   const q = S.filter.toLowerCase();
-  const list = S.threads.filter((t) => !q || t.name.toLowerCase().includes(q));
+  const list = S.threads.filter((t) => !q || threadName(t).toLowerCase().includes(q));
   if (!list.length) {
     ul.appendChild(h("li", "list-empty", q ? "Tidak ada yang cocok" : "Belum ada percakapan"));
     return;
@@ -202,14 +244,15 @@ function renderThreads() {
   for (const t of list) {
     const li = h("li", "thread" + (t.id === S.active ? " active" : "") + (threadUnread(t) ? " has-unread" : ""));
     li.dataset.id = t.id;
-    const av = avatarEl(t.name, "", t.kind === "group", t.kind === "dm" ? peerPhoto(t.id) : null);
+    const name = threadName(t);
+    const av = avatarEl(name, "", t.kind === "group", threadPhoto(t));
     const p = S.peers.find((x) => x.id === t.id);
-    if (t.kind === "dm" && p) av.appendChild(statusDot(p.status, p.online));
-    li.appendChild(av);
+    const dot = t.kind === "dm" && p ? statusDot(p.status, p.online) : null;
+    li.appendChild(avatarWithDot(av, dot));
 
     const main = h("div", "tmain");
     const row = h("div", "trow");
-    row.appendChild(h("span", "tname", t.name));
+    row.appendChild(h("span", "tname", name));
     const unread = threadUnread(t);
     if (unread) {
       const b = h("span", "unread" + (t.unread > 0 ? "" : " dot-only"), t.unread > 0 ? String(t.unread) : "");
@@ -238,8 +281,7 @@ function renderPeers() {
   for (const p of list) {
     const li = h("li", "thread peer-row");
     const av = avatarEl(p.name, "", false, p.avatar || null);
-    av.appendChild(statusDot(p.status, p.online));
-    li.appendChild(av);
+    li.appendChild(avatarWithDot(av, statusDot(p.status, p.online)));
     const main = h("div", "tmain");
     const row = h("div", "trow");
     row.appendChild(h("span", "tname", p.name));
@@ -261,17 +303,32 @@ function renderHeader() {
   if (!t) {
     $("head-name").textContent = "Pilih percakapan";
     $("head-status").textContent = "—";
-    $("head-avatar").textContent = "?";
+    const av = $("head-avatar");
+    av.className = "avatar sm";
+    av.textContent = "?";
+    av.style.background = "";
     $("chatbar").hidden = true;
     return;
   }
   $("chatbar").hidden = false;
-  $("head-name").textContent = t.name;
+  const name = threadName(t);
+  $("head-name").textContent = name;
   const av = $("head-avatar");
-  av.textContent = initials(t.name);
+  const photo = threadPhoto(t);
   av.className = "avatar sm" + (t.kind === "group" ? " grp" : "");
-  const hue = hueOf(t.name);
+  av.innerHTML = "";
+  const hue = hueOf(name);
   av.style.background = `linear-gradient(160deg, hsl(${hue} 70% 62%), hsl(${(hue + 32) % 360} 68% 48%))`;
+  if (photo) {
+    const img = document.createElement("img");
+    img.src = photo;
+    img.alt = name;
+    img.onerror = () => { img.remove(); av.textContent = initials(name); };
+    av.appendChild(img);
+    av.classList.add("has-photo");
+  } else {
+    av.textContent = initials(name);
+  }
 
   const st = $("head-status");
   const typing = S.typing.get(t.id);
@@ -482,7 +539,7 @@ function renderAll() {
 async function refreshThreads() {
   const b = await invoke("bootstrap");
   S.threads = b.threads;
-  S.peers = b.peers;
+  S.peers = mergePeers(b.peers);
   S.me = b.me;
   renderThreads();
   renderPeers();
@@ -490,6 +547,9 @@ async function refreshThreads() {
 }
 
 async function openThread(id) {
+  // Simpan draft chat sebelumnya, pulihkan draft chat tujuan.
+  const prevId = S.active;
+  if (prevId && prevId !== id) S.drafts.set(prevId, $("input").value);
   S.active = id;
   await invoke("set_active", { threadId: id });
   const msgs = await invoke("messages", { threadId: id, limit: 500 });
@@ -500,7 +560,10 @@ async function openThread(id) {
   renderThreads();
   renderHeader();
   renderMessages();
-  $("input").placeholder = t ? `Pesan ke ${t.name}` : "iMessage";
+  $("input").value = S.drafts.get(id) || "";
+  autosize();
+  updateSendState();
+  $("input").placeholder = t ? `Pesan ke ${threadName(t)}` : "iMessage";
   $("input").focus();
 }
 
@@ -509,6 +572,7 @@ async function sendMessage() {
   const body = input.value.trim();
   if (!body || !S.active) return;
   input.value = "";
+  S.drafts.delete(S.active);
   autosize();
   updateSendState();
   try {
@@ -736,7 +800,7 @@ function settingsModal() {
         <option value="dark">Dark</option>
       </select>
     </div>
-    <div class="row-line"><span>Warna bubble keluar</span>
+    <div class="row-line"><span>Aksen warna</span>
       <div class="swatches" id="st-colors">${colors.map((c) => `<button data-c="${c}" style="background:${c}" aria-pressed="${c === (s.bubble_out || s.accent)}"></button>`).join("")}</div>
     </div>
     <div class="row-line"><span>Sudut bubble</span>
@@ -973,7 +1037,7 @@ async function wireEvents() {
   });
 
   await listen("lc://peers", ({ payload }) => {
-    S.peers = payload.peers;
+    S.peers = mergePeers(payload.peers);
     renderPeers();
     renderHeader();
     renderThreads();
@@ -1105,7 +1169,7 @@ async function boot() {
   };
 
   function threadInfoModal(t) {
-    openModal(`<h3>${t.name}</h3>
+    openModal(`<h3>${threadName(t)}</h3>
       <div class="row-line"><span>Jenis</span><span>${t.kind}</span></div>
       <div class="row-line"><span>Id</span><span>${t.id}</span></div>
       <div class="row-line"><span>Anggota</span><span>${t.members.length || "-"}</span></div>
@@ -1114,8 +1178,8 @@ async function boot() {
     $("info-ok").onclick = closeModal;
   };
 
-  // menu status
-  $("status-btn").onclick = (e) => {
+  // menu status — buka dari badge dot avatar maupun pill status di bawah nama
+  const openStatusMenu = (e) => {
     const r = e.currentTarget.getBoundingClientRect();
     showMenu(r.left, r.bottom + 4, ["online", "idle", "dnd"].map((s) => ({
       label: STATUS_LABEL[s],
@@ -1126,6 +1190,8 @@ async function boot() {
       },
     })));
   };
+  $("status-btn").onclick = openStatusMenu;
+  $("me-dot").onclick = openStatusMenu;
 
   // emoji: tab kategori + grid
   const pop = $("emoji-pop");

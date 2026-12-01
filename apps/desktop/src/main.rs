@@ -8,6 +8,8 @@ use dekat_core::{
 };
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State};
 
 struct App {
@@ -1278,9 +1280,57 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        // Tombol X menyembunyikan window ke tray, bukan mematikan app. Untuk
+        // benar-benar keluar, pakai menu "Keluar" di tray.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .setup(|app| {
             // Harus dipanggil sebelum notifikasi pertama.
             register_aumid();
+
+            // Tray icon: cara user memunculkan kembali window (yang di-hide saat
+            // X ditekan) atau keluar dari aplikasi.
+            let show_i = MenuItem::with_id(app, "show", "Buka Dekat", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+            let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+                .tooltip("Dekat")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            // TrayIcon di-drop berarti tray hilang; simpan di state agar hidup.
+            app.manage(tray_builder.build(app)?);
+
             let name = std::env::var("DEKAT_NAME").unwrap_or_else(|_| default_name());
             let port: u16 = std::env::var("DEKAT_PORT")
                 .ok()

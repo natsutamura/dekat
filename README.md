@@ -60,9 +60,11 @@ Kalau jaringan memblok multicast, tambahkan seed manual: `--seed 10.10.1.28:4123
 | Custom bubble (warna, radius) | ✅ di Pengaturan |
 | Zoom teks chat | ✅ `Ctrl + +`, `Ctrl + -`, `Ctrl + 0`, `Ctrl + scroll` |
 | Window resize | ✅ bebas (min 720×480) |
-| Avatar inisial + status dot | ✅ |
+| Avatar inisial + status dot | ✅ badge di pojok avatar, klik untuk ganti status |
+| Draft per chat | ✅ ketikan belum terkirim tidak pindah saat ganti percakapan |
 | Emoji picker | ✅ |
 | Notifikasi in-app (toast) | ✅ |
+| Tray icon | ✅ tombol close menyembunyikan ke tray; menu Buka/Keluar |
 | Kirim file (DM, chunked + sha256) | ✅ tombol lampiran / drag & drop |
 | Voice call 1:1 (WebRTC) | ✅ mute, timer, popup panggilan masuk |
 | Video call / group call | ⬜ M5-lanjut |
