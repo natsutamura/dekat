@@ -1275,8 +1275,42 @@ fn default_data_dir() -> std::path::PathBuf {
         .join(".dekat")
 }
 
+/// Tampilkan error fatal ke user lalu keluar dengan rapi (tanpa panic).
+///
+/// Dipakai kalau hal yang benar-benar esensial gagal (mis. port TCP dipakai
+/// proses lain) — lebih baik dialog yang jelas daripada panik "Failed to setup app".
+fn fatal(app: &tauri::AppHandle, msg: &str) -> ! {
+    eprintln!("[dekat] {msg}");
+    use tauri_plugin_dialog::DialogExt;
+    app.dialog()
+        .message(msg)
+        .title("Dekat tidak bisa dijalankan")
+        .blocking_show();
+    std::process::exit(1);
+}
+
 fn main() {
-    tauri::Builder::default()
+    // Single-instance: membuka app lagi (mis. dari menu) cukup memunculkan
+    // window yang sudah ada — termasuk yang sedang tersembunyi di tray — bukan
+    // menjalankan instance kedua yang lalu gagal bind port dan panik.
+    //
+    // Dimatikan kalau DEKAT_PORT/DEKAT_DIR diset manual, supaya "dua instance di
+    // satu mesin" untuk pengujian tetap bisa.
+    let dev_multi =
+        std::env::var("DEKAT_PORT").is_ok() || std::env::var("DEKAT_DIR").is_ok();
+
+    let mut builder = tauri::Builder::default();
+    if !dev_multi {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }));
+    }
+
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -1293,43 +1327,50 @@ fn main() {
             register_aumid();
 
             // Tray icon: cara user memunculkan kembali window (yang di-hide saat
-            // X ditekan) atau keluar dari aplikasi.
-            let show_i = MenuItem::with_id(app, "show", "Buka Dekat", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&show_i, &quit_i])?;
-            let mut tray_builder = TrayIconBuilder::with_id("main-tray")
-                .tooltip("Dekat")
-                .menu(&tray_menu)
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
+            // X ditekan) atau keluar dari aplikasi. Tray dibuat opsional — kalau
+            // gagal (mis. tidak ada host AppIndicator), app tetap harus jalan.
+            let tray_result = (|| -> tauri::Result<()> {
+                let show_i = MenuItem::with_id(app, "show", "Buka Dekat", true, None::<&str>)?;
+                let quit_i = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
+                let tray_menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+                let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+                    .tooltip("Dekat")
+                    .menu(&tray_menu)
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "show" => {
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
                         }
-                    }
-                    "quit" => app.exit(0),
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        let app = tray.app_handle();
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
+                        "quit" => app.exit(0),
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            let app = tray.app_handle();
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
                         }
-                    }
-                });
-            if let Some(icon) = app.default_window_icon() {
-                tray_builder = tray_builder.icon(icon.clone());
+                    });
+                if let Some(icon) = app.default_window_icon() {
+                    tray_builder = tray_builder.icon(icon.clone());
+                }
+                // TrayIcon di-drop berarti tray hilang; simpan di state agar hidup.
+                app.manage(tray_builder.build(app)?);
+                Ok(())
+            })();
+            if let Err(e) = tray_result {
+                eprintln!("[dekat] tray gagal dibuat (app tetap jalan): {e}");
             }
-            // TrayIcon di-drop berarti tray hilang; simpan di state agar hidup.
-            app.manage(tray_builder.build(app)?);
 
             let name = std::env::var("DEKAT_NAME").unwrap_or_else(|_| default_name());
             let port: u16 = std::env::var("DEKAT_PORT")
@@ -1369,18 +1410,29 @@ fn main() {
                 cfg.discovery = false;
             }
 
-            let node = tauri::async_runtime::block_on(Node::start(cfg))
-                .map_err(|e| format!("gagal start node: {e}"))?;
+            let node = match tauri::async_runtime::block_on(Node::start(cfg)) {
+                Ok(n) => n,
+                Err(e) => fatal(
+                    app.handle(),
+                    &format!(
+                        "Dekat gagal memulai node:\n{e}\n\nPort {port} kemungkinan dipakai aplikasi lain."
+                    ),
+                ),
+            };
             // Judul window menyertakan nama node supaya dua instance di satu host
             // (dan skrip uji xdotool) bisa dibedakan.
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_title(&format!("Dekat — {}", node.name()));
             }
-            let store = Store::open({
-                migrate_legacy_db(&dir);
-                &dir.join("dekat.db")
-            })
-            .map_err(|e| format!("gagal buka riwayat: {e}"))?;
+            migrate_legacy_db(&dir);
+            let db_path = dir.join("dekat.db");
+            let store = match Store::open(&db_path) {
+                Ok(s) => s,
+                Err(e) => fatal(
+                    app.handle(),
+                    &format!("Gagal membuka riwayat chat:\n{e}"),
+                ),
+            };
 
             let state: AppState = Arc::new(App {
                 node,
@@ -1434,5 +1486,8 @@ fn main() {
             call_end
         ])
         .run(tauri::generate_context!())
-        .expect("gagal menjalankan app");
+        .unwrap_or_else(|e| {
+            eprintln!("[dekat] gagal menjalankan app: {e}");
+            std::process::exit(1);
+        });
 }
