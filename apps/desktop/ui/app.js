@@ -606,7 +606,7 @@ function stopTyping() {
 }
 
 function setScale(v) {
-  const s = Math.min(1.6, Math.max(0.8, Math.round(v * 100) / 100));
+  const s = Math.min(1.6, Math.max(0.5, Math.round(v * 100) / 100));
   S.settings.scale = s;
   applySettings();
   invoke("set_setting", { key: "scale", value: String(s) }).catch(() => {});
@@ -692,6 +692,9 @@ function showThreadMenu(e, t) {
         await refreshThreads();
       },
     },
+    ...(t.kind === "group"
+      ? [{ label: "Edit grup…", run: () => editGroupModal(t) }]
+      : []),
     { label: "Bersihkan chat…", danger: true, run: () => clearChatFlow(t) },
   ]);
 }
@@ -807,9 +810,17 @@ function settingsModal() {
       <input type="range" id="st-radius" min="6" max="22" step="1" value="${s.radius}">
     </div>
     <div class="row-line"><span>Zoom teks chat</span>
-      <input type="range" id="st-scale" min="0.8" max="1.6" step="0.05" value="${s.scale}">
+      <input type="range" id="st-scale" min="0.5" max="1.6" step="0.05" value="${s.scale}">
     </div>
     <div class="hint">Ctrl + scroll, Ctrl + / Ctrl − , atau Ctrl 0 buat zoom cepat. Window bisa di-resize bebas.</div>
+    <div class="row-line"><span>Jalankan saat login</span>
+      <label class="toggle"><input type="checkbox" id="st-autostart"><span class="track"></span></label>
+    </div>
+    <div class="hint" style="margin-top:-4px">Dekat otomatis terbuka saat Windows/Linux menyala.</div>
+    <div class="row-line"><span>Versi <b id="st-version">…</b></span>
+      <button class="btn sm" id="st-update">Cek update</button>
+    </div>
+    <div class="hint" id="st-update-hint" style="margin-top:-4px">Periksa rilis baru langsung dari GitHub.</div>
     <div class="row-line"><span>File masuk</span>
       <button class="btn sm" id="pf-files">Buka folder…</button>
     </div>
@@ -927,6 +938,69 @@ function settingsModal() {
     applySettings();
     invoke("set_setting", { key: "scale", value: String(S.settings.scale) }).catch(() => {});
   };
+  // autostart: baca status aktual dari OS, jangan mengandalkan state UI.
+  invoke("autostart_enabled")
+    .then((on) => { const el = $("st-autostart"); if (el) el.checked = !!on; })
+    .catch(() => {});
+  $("st-autostart").onchange = async (e) => {
+    const on = e.target.checked;
+    try {
+      await invoke("set_autostart", { enabled: on });
+      toast("Startup", on ? "Dekat akan terbuka otomatis saat login." : "Autostart dimatikan.");
+    } catch (err) {
+      e.target.checked = !on;
+      toast("Gagal atur autostart", String(err));
+    }
+  };
+
+  // update: satu tombol dipakai dua tahap — cek, lalu unduh & pasang.
+  let pendingUpdate = null;
+  invoke("app_version")
+    .then((v) => { const el = $("st-version"); if (el) el.textContent = "v" + v; })
+    .catch(() => {});
+  $("st-update").onclick = async () => {
+    const btn = $("st-update");
+    const hint = $("st-update-hint");
+    if (pendingUpdate) {
+      btn.disabled = true;
+      btn.textContent = "Mengunduh…";
+      hint.textContent = "Mengunduh installer " + pendingUpdate.latest + "…";
+      try {
+        await invoke("install_update", {
+          url: pendingUpdate.downloadUrl,
+          assetName: pendingUpdate.assetName,
+        });
+        hint.textContent = "Installer dijalankan. Dekat akan ditutup lalu dipasang ulang.";
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = "Unduh & pasang";
+        hint.textContent = "Gagal memasang update: " + String(err);
+      }
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = "Memeriksa…";
+    hint.textContent = "Menghubungi GitHub…";
+    try {
+      const u = await invoke("check_update");
+      if (!u.available) {
+        hint.textContent = "Sudah versi terbaru (v" + u.current + ").";
+        btn.textContent = "Cek update";
+      } else if (!u.downloadUrl) {
+        hint.textContent = "Versi " + u.latest + " tersedia, tapi aset installer tidak ditemukan. Buka halaman rilis GitHub.";
+        btn.textContent = "Cek update";
+      } else {
+        pendingUpdate = u;
+        hint.textContent = "Versi " + u.latest + " tersedia.";
+        btn.textContent = "Unduh & pasang " + u.latest;
+      }
+    } catch (err) {
+      hint.textContent = "Gagal cek update: " + String(err);
+      btn.textContent = "Cek update";
+    } finally {
+      btn.disabled = false;
+    }
+  };
   $("st-reset").onclick = () => {
     S.settings = { theme: "light", accent: "#0b84ff", bubble_in: "", bubble_out: "", radius: 18, scale: 1 };
     applySettings();
@@ -975,6 +1049,133 @@ function newChatModal() {
       }
     } catch (err) {
       toast("Gagal", String(err));
+    }
+  };
+}
+
+/* ---------------- modal: edit grup (admin) ---------------- */
+function removeThreadLocal(id) {
+  S.threads = S.threads.filter((t) => t.id !== id);
+  S.messages.delete(id);
+  if (S.active === id) {
+    S.active = null;
+    invoke("set_active", { threadId: null }).catch(() => {});
+    const next = S.threads[0];
+    if (next) openThread(next.id);
+    else { renderHeader(); renderMessages(); }
+  }
+  renderThreads();
+  renderPeers();
+}
+
+function editGroupModal(t) {
+  if (!t) return;
+  t = S.threads.find((x) => x.id === t.id) || t;
+  const meId = S.me.id;
+  // Grup lama belum punya creator — jangan kunci user dari grupnya sendiri.
+  const isAdmin = !t.creator || t.creator === meId;
+
+  const nameOf = (id) => {
+    if (id === meId) return (S.me.name || "Kamu") + " (kamu)";
+    const p = S.peers.find((x) => x.id === id);
+    return p ? p.name : String(id).slice(0, 10);
+  };
+
+  // Admin bisa menambah peer yang belum jadi anggota; anggota biasa hanya lihat.
+  const candidates = t.members.slice();
+  if (isAdmin) {
+    for (const p of S.peers) {
+      if (!candidates.includes(p.id)) candidates.push(p.id);
+    }
+  }
+
+  const rows = candidates.map((id) => {
+    const isMember = t.members.includes(id);
+    const self = id === meId;
+    const isCreator = t.creator === id;
+    const p = S.peers.find((x) => x.id === id);
+    const online = self || !!(p && p.online);
+    const note = isCreator ? "pembuat grup" : online ? (p ? p.os : "kamu") : "offline";
+    return `<label class="pick${online ? "" : " off"}">
+      <input type="checkbox" value="${escapeAttr(id)}"${isMember ? " checked" : ""}${!isAdmin || self ? " disabled" : ""}>
+      <span class="nm">${escapeAttr(nameOf(id))}</span>
+      <span class="hint" style="margin:0">${escapeAttr(note)}${isMember ? "" : " · bukan anggota"}</span>
+    </label>`;
+  }).join("");
+
+  openModal(`
+    <h3>Edit grup</h3>
+    <label class="field"><span>Nama grup</span>
+      <input type="text" id="eg-name" maxlength="48" value="${escapeAttr(t.name)}"${isAdmin ? "" : " disabled"}>
+    </label>
+    <div class="hint" style="margin:12px 0 6px">Anggota</div>
+    <div id="eg-list">${rows}</div>
+    <div class="hint">${isAdmin
+      ? "Kamu pembuat grup — centang untuk menambah, hapus centang untuk mengeluarkan, lalu Simpan."
+      : "Hanya pembuat grup yang bisa mengubah anggota."}</div>
+    <div class="actions" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <button class="btn danger" id="eg-leave">Keluar grup</button>
+      ${isAdmin ? `<button class="btn danger" id="eg-delete">Hapus grup</button>` : ""}
+      <div style="display:flex;gap:8px;margin-left:auto">
+        <button class="btn" id="eg-cancel">Batal</button>
+        ${isAdmin ? `<button class="btn primary" id="eg-save">Simpan</button>` : ""}
+      </div>
+    </div>`);
+
+  $("eg-cancel").onclick = closeModal;
+
+  if (isAdmin) {
+    $("eg-save").onclick = async () => {
+      const ids = [...document.querySelectorAll("#eg-list input:checked")].map((i) => i.value);
+      try {
+        const upd = await invoke("update_group", {
+          threadId: t.id,
+          name: $("eg-name").value,
+          members: ids,
+        });
+        closeModal();
+        await refreshThreads();
+        if (S.active === upd.id) renderHeader();
+        toast("Grup disimpan", upd.members.length + " anggota");
+      } catch (err) {
+        toast("Gagal simpan grup", String(err));
+      }
+    };
+
+    $("eg-delete").onclick = async () => {
+      const ok = await confirmModal({
+        title: "Hapus grup",
+        body: `Grup "${t.name}" akan dihapus untuk semua anggota yang sedang online.`,
+        confirmLabel: "Hapus",
+        danger: true,
+      });
+      if (!ok) return editGroupModal(t);
+      try {
+        await invoke("delete_group", { threadId: t.id });
+        closeModal();
+        removeThreadLocal(t.id);
+        toast("Grup dihapus", t.name);
+      } catch (err) {
+        toast("Gagal hapus grup", String(err));
+      }
+    };
+  }
+
+  $("eg-leave").onclick = async () => {
+    const ok = await confirmModal({
+      title: "Keluar grup",
+      body: `Kamu akan keluar dari "${t.name}". Riwayat grup di perangkat ini ikut dihapus.`,
+      confirmLabel: "Keluar",
+      danger: true,
+    });
+    if (!ok) return editGroupModal(t);
+    try {
+      await invoke("leave_group", { threadId: t.id });
+      closeModal();
+      removeThreadLocal(t.id);
+      toast("Keluar grup", t.name);
+    } catch (err) {
+      toast("Gagal keluar grup", String(err));
     }
   };
 }
@@ -1041,6 +1242,29 @@ async function wireEvents() {
     renderPeers();
     renderHeader();
     renderThreads();
+  });
+
+  // admin mengubah nama/anggota grup
+  await listen("lc://group-updated", ({ payload }) => {
+    const thread = payload.thread;
+    if (!thread) return;
+    const i = S.threads.findIndex((t) => t.id === thread.id);
+    if (i >= 0) S.threads[i] = thread;
+    else S.threads.unshift(thread);
+    S.threads.sort((a, b) => b.last_ts - a.last_ts);
+    renderThreads();
+    renderHeader();
+    toast("Grup diperbarui", thread.name);
+  });
+
+  await listen("lc://group-removed", ({ payload }) => {
+    removeThreadLocal(payload.threadId);
+    toast("Dikeluarkan dari grup", "Kamu tidak lagi menjadi anggota grup ini.");
+  });
+
+  await listen("lc://group-deleted", ({ payload }) => {
+    removeThreadLocal(payload.threadId);
+    toast("Grup dihapus", "Pembuat grup menghapus grup ini.");
   });
 
   await listen("lc://file-sent", ({ payload }) => {
@@ -1164,6 +1388,9 @@ async function boot() {
     const r = e.currentTarget.getBoundingClientRect();
     showMenu(r.right - 210, r.bottom + 6, [
       { label: "Info percakapan", run: () => threadInfoModal(t) },
+      ...(t.kind === "group"
+        ? [{ label: "Edit grup…", run: () => editGroupModal(t) }]
+        : []),
       { label: "Bersihkan chat…", danger: true, run: () => clearChatFlow(t) },
     ]);
   };

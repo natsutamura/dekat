@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS threads (
     kind          TEXT NOT NULL,
     name          TEXT NOT NULL,
     members       TEXT NOT NULL DEFAULT '[]',
+    creator       TEXT NOT NULL DEFAULT '',
     last_ts       INTEGER NOT NULL DEFAULT 0,
     unread        INTEGER NOT NULL DEFAULT 0,
     manual_unread INTEGER NOT NULL DEFAULT 0,
@@ -87,6 +88,9 @@ pub struct Thread {
     pub name: String,
     /// untuk dm: `[peer_id]`; untuk group: semua anggota termasuk diri sendiri
     pub members: Vec<String>,
+    /// node id pembuat grup (admin). Kosong untuk DM / grup versi lama.
+    #[serde(default)]
+    pub creator: String,
     pub last_ts: u64,
     pub unread: i64,
     pub manual_unread: bool,
@@ -109,6 +113,8 @@ impl Store {
         // Migrasi ringan: DB lama belum punya kolom `read`. ALTER TABLE gagal kalau
         // kolom sudah ada, jadi error-nya sengaja diabaikan.
         let _ = db.execute("ALTER TABLE messages ADD COLUMN read INTEGER NOT NULL DEFAULT 0", []);
+        // DB lama (<= 0.3.3) belum punya kolom creator untuk grup.
+        let _ = db.execute("ALTER TABLE threads ADD COLUMN creator TEXT NOT NULL DEFAULT ''", []);
         Ok(Self { db: Mutex::new(db) })
     }
 
@@ -162,18 +168,20 @@ impl Store {
         let db = self.db.lock().unwrap();
         let members = serde_json::to_string(&t.members)?;
         db.execute(
-            "INSERT INTO threads (id,kind,name,members,last_ts,unread,manual_unread,preview)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+            "INSERT INTO threads (id,kind,name,members,creator,last_ts,unread,manual_unread,preview)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
              ON CONFLICT(id) DO UPDATE SET
                name=excluded.name,
                kind=excluded.kind,
                members=excluded.members,
+               creator=excluded.creator,
                unread=MAX(threads.unread, excluded.unread)",
             params![
                 t.id,
                 t.kind,
                 t.name,
                 members,
+                t.creator,
                 t.last_ts as i64,
                 t.unread,
                 t.manual_unread as i64,
@@ -186,7 +194,7 @@ impl Store {
     pub fn threads(&self) -> Result<Vec<Thread>> {
         let db = self.db.lock().unwrap();
         let mut st = db.prepare(
-            "SELECT id,kind,name,members,last_ts,unread,manual_unread,preview
+            "SELECT id,kind,name,members,last_ts,unread,manual_unread,preview,creator
              FROM threads ORDER BY last_ts DESC",
         )?;
         let rows = st.query_map([], |r| {
@@ -200,6 +208,7 @@ impl Store {
                 unread: r.get(5)?,
                 manual_unread: r.get::<_, i64>(6)? != 0,
                 preview: r.get(7)?,
+                creator: r.get(8)?,
             })
         })?;
         let mut out = Vec::new();
@@ -426,6 +435,7 @@ mod tests {
             kind: "dm".into(),
             name: "peer".into(),
             members: vec!["p1".into()],
+            creator: String::new(),
             last_ts: 0,
             unread: 0,
             manual_unread: false,
@@ -450,6 +460,7 @@ mod tests {
             kind: "group".into(),
             name: "tim".into(),
             members: vec![],
+            creator: String::new(),
             last_ts: 0,
             unread: 0,
             manual_unread: false,
@@ -475,6 +486,7 @@ mod tests {
             kind: "dm".into(),
             name: "peer".into(),
             members: vec!["p2".into()],
+            creator: String::new(),
             last_ts: 0,
             unread: 0,
             manual_unread: false,
@@ -515,7 +527,7 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         s.ensure_thread(&Thread {
             id: "p3".into(), kind: "dm".into(), name: "peer".into(), members: vec!["p3".into()],
-            last_ts: 0, unread: 0, manual_unread: false, preview: String::new(),
+            creator: String::new(), last_ts: 0, unread: 0, manual_unread: false, preview: String::new(),
         }).unwrap();
         s.save_message(&msg("r1", "p3", 100, true, "satu")).unwrap();
         s.save_message(&msg("r2", "p3", 200, true, "dua")).unwrap();
@@ -542,7 +554,7 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         s.ensure_thread(&Thread {
             id: "pc".into(), kind: "dm".into(), name: "peer".into(), members: vec!["pc".into()],
-            last_ts: 0, unread: 0, manual_unread: false, preview: String::new(),
+            creator: String::new(), last_ts: 0, unread: 0, manual_unread: false, preview: String::new(),
         }).unwrap();
 
         // dua file nyata di disk

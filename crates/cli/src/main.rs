@@ -160,6 +160,16 @@ fn print_event(e: Event) {
             &id[..6.min(id.len())],
             name
         ),
+        Event::GroupUpdated { room_id, name, members, .. } => println!(
+            "  ~ grup {} diperbarui: {} ({} anggota)",
+            &room_id[..6.min(room_id.len())],
+            name,
+            members.len()
+        ),
+        Event::GroupDeleted { room_id, .. } => println!(
+            "  - grup {} dihapus admin",
+            &room_id[..6.min(room_id.len())]
+        ),
         Event::Warn(w) => println!("! {w}"),
     }
 }

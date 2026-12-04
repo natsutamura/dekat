@@ -40,11 +40,11 @@ body{
 .status-btn:hover{color:var(--text)}
 .status-btn .sq{width:7px;height:7px;border-radius:50%;background:var(--online)}
 
-.search-row{display:flex;align-items:center;gap:8px;padding:0 12px 8px}
-.search{flex:1;display:flex;align-items:center;gap:6px;height:30px;padding:0 10px;background:var(--input-bg);
+.search-row{display:flex;align-items:center;gap:8px;padding:0 12px 8px;min-width:0}
+.search{flex:1;min-width:0;display:flex;align-items:center;gap:6px;height:30px;padding:0 10px;background:var(--input-bg);
         border:1px solid var(--border);border-radius:8px;color:var(--text-2)}
 .search svg{width:13px;height:13px;flex:0 0 auto;opacity:.7}
-.search input{flex:1;border:0;outline:0;background:transparent;color:var(--text);font-size:13px;font-family:inherit;user-select:text}
+.search input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--text);font-size:13px;font-family:inherit;user-select:text}
 
 .icon-btn{width:30px;height:30px;border-radius:8px;border:0;background:transparent;color:var(--accent);
           display:grid;place-items:center;cursor:pointer;flex:0 0 auto}
@@ -126,7 +126,7 @@ body{
 .chatbar{flex:0 0 auto;padding:10px 14px 14px;display:flex;align-items:flex-end;gap:8px}
 .chatbar[hidden]{display:none}
 .circle{width:28px;height:28px;border-radius:50%;border:0;background:var(--input-bg);color:var(--text-2);
-        display:grid;place-items:center;cursor:pointer;flex:0 0 auto;margin-bottom:5px}
+        display:grid;place-items:center;cursor:pointer;flex:0 0 auto}
 .circle:hover{color:var(--text)}
 .circle.ghost{background:transparent;margin-bottom:0}
 .circle svg{width:16px;height:16px}
@@ -135,7 +135,9 @@ body{
 .inputwrap textarea{flex:1;border:0;outline:0;background:transparent;color:var(--text);
                     font:inherit;font-size:13.5px;resize:none;max-height:110px;line-height:1.4;padding:4px 0;user-select:text}
 .send{width:30px;height:30px;border-radius:50%;border:0;background:var(--accent);color:#fff;display:grid;
-      place-items:center;cursor:pointer;flex:0 0 auto;opacity:.35;transition:opacity .15s,transform .12s;margin-bottom:4px}
+      place-items:center;cursor:pointer;flex:0 0 auto;opacity:.35;transition:opacity .15s,transform .12s}
+/* Tempel lampiran & kirim tepat di tengah tinggi input, bukan digeser margin. */
+.chatbar > .circle,.chatbar > .send{align-self:center}
 .send.ready{opacity:1}
 .send:active{transform:scale(.92)}
 .send svg{width:15px;height:15px}
@@ -280,3 +282,14 @@ body{
 .call-pop-meta{flex:1;min-width:0}
 .call-pop-name{font-size:13.5px;font-weight:600}
 .call-pop-sub{font-size:11.5px;color:var(--text-2);margin-top:1px}
+
+/* toggle "Jalankan saat login" */
+.toggle{position:relative;display:inline-flex;width:38px;height:22px;flex:0 0 auto;cursor:pointer}
+.toggle input{position:absolute;opacity:0;width:0;height:0}
+.toggle .track{position:relative;width:38px;height:22px;border-radius:11px;background:var(--input-bg);
+               border:1px solid var(--border);transition:background .15s,border-color .15s}
+.toggle .track::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;
+                      background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3);transition:transform .15s}
+.toggle input:checked + .track{background:var(--accent);border-color:transparent}
+.toggle input:checked + .track::after{transform:translateX(16px)}
+.toggle input:focus-visible + .track{outline:2px solid var(--accent);outline-offset:2px}

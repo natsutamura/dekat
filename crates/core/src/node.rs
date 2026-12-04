@@ -92,6 +92,21 @@ pub enum Event {
         members: Option<Vec<String>>,
         /// Nama grup (kosong untuk DM/broadcast).
         room_name: String,
+        /// Node id pembuat grup (admin), kosong untuk DM/broadcast.
+        room_creator: String,
+    },
+    /// Admin mengubah nama/anggota grup.
+    GroupUpdated {
+        room_id: String,
+        from: String,
+        name: String,
+        members: Vec<String>,
+        creator: String,
+    },
+    /// Admin menghapus grup.
+    GroupDeleted {
+        room_id: String,
+        from: String,
     },
     Ack {
         id: String,
@@ -398,6 +413,7 @@ impl Node {
             mine: true,
             members: None,
             room_name: String::new(),
+            room_creator: String::new(),
         });
         Ok(msg_id)
     }
@@ -419,12 +435,29 @@ impl Node {
         room_name: &str,
     ) -> Result<(String, String)> {
         let room = room_id(members);
+        self.send_group_room(&room, members, body, room_name, "")
+    }
+
+    /// Kirim pesan grup dengan **room id tetap** (tidak dihitung ulang dari
+    /// anggota). Ini penting setelah admin mengubah keanggotaan: thread lama
+    /// tetap menyimpan riwayat, sedangkan target pengiriman memakai daftar
+    /// anggota terbaru.
+    pub fn send_group_room(
+        &self,
+        room_id: &str,
+        members: &[String],
+        body: &str,
+        room_name: &str,
+        room_creator: &str,
+    ) -> Result<(String, String)> {
+        let room = room_id.to_string();
         let (msg_id, ts) = self.dispatch_named(
             members.to_vec(),
             room.clone(),
             body,
             Some(members.to_vec()),
             room_name,
+            room_creator,
         )?;
         self.emit(Event::Text {
             id: msg_id.clone(),
@@ -436,9 +469,58 @@ impl Node {
             mine: true,
             members: Some(members.to_vec()),
             room_name: room_name.to_string(),
+            room_creator: room_creator.to_string(),
         });
         let _ = ts;
         Ok((room, msg_id))
+    }
+
+    /// Beri tahu anggota (termasuk yang dikeluarkan) tentang perubahan grup.
+    /// Best-effort: peer yang sedang offline akan menyusul saat menerima pesan
+    /// berikutnya yang membawa daftar anggota terbaru.
+    pub fn send_group_update(
+        &self,
+        targets: &[String],
+        room_id: &str,
+        name: &str,
+        members: &[String],
+        creator: &str,
+    ) -> usize {
+        let frame = Frame::GroupUpdate {
+            room_id: room_id.to_string(),
+            from: self.0.id.clone(),
+            name: name.to_string(),
+            members: members.to_vec(),
+            creator: creator.to_string(),
+            ts: now_ms(),
+        };
+        self.send_frame_targets(targets, frame)
+    }
+
+    /// Beri tahu anggota bahwa admin menghapus grup.
+    pub fn send_group_delete(&self, targets: &[String], room_id: &str) -> usize {
+        let frame = Frame::GroupDelete {
+            room_id: room_id.to_string(),
+            from: self.0.id.clone(),
+            ts: now_ms(),
+        };
+        self.send_frame_targets(targets, frame)
+    }
+
+    fn send_frame_targets(&self, targets: &[String], frame: Frame) -> usize {
+        let conns = self.0.conns.lock().unwrap();
+        let mut sent = 0;
+        for t in targets {
+            if t == &self.0.id {
+                continue;
+            }
+            if let Some(tx) = conns.get(t) {
+                if tx.try_send(frame.clone()).is_ok() {
+                    sent += 1;
+                }
+            }
+        }
+        sent
     }
 
     pub fn send_typing(&self, to: &str, on: bool) -> Result<()> {
@@ -758,7 +840,7 @@ impl Node {
         body: &str,
         members: Option<Vec<String>>,
     ) -> Result<(String, u64)> {
-        self.dispatch_named(targets, to_field, body, members, "")
+        self.dispatch_named(targets, to_field, body, members, "", "")
     }
 
     /// Sama seperti `dispatch`, tapi menyertakan nama grup di frame.
@@ -769,6 +851,7 @@ impl Node {
         body: &str,
         members: Option<Vec<String>>,
         room_name: &str,
+        room_creator: &str,
     ) -> Result<(String, u64)> {
         let msg_id = new_msg_id();
         let ts = now_ms();
@@ -781,6 +864,7 @@ impl Node {
             body: body.to_string(),
             members,
             room_name: room_name.to_string(),
+            room_creator: room_creator.to_string(),
         };
         let senders: Vec<mpsc::Sender<Frame>> = {
             let conns = self.0.conns.lock().unwrap();
@@ -1232,6 +1316,7 @@ impl Node {
                 body,
                 members,
                 room_name,
+                room_creator,
             } => {
                 let for_me = to == BROADCAST
                     || to == self.0.id
@@ -1241,7 +1326,7 @@ impl Node {
                             .map(|m| m.iter().any(|x| x == &self.0.id))
                             .unwrap_or(false));
                 if !for_me {
-                    let _ = (id, from, from_name, ts, body, members, room_name);
+                    let _ = (id, from, from_name, ts, body, members, room_name, room_creator);
                     return Ok(());
                 }
                 if from != self.0.id {
@@ -1260,11 +1345,29 @@ impl Node {
                     mine: false,
                     members,
                     room_name,
+                    room_creator,
                 });
                 let ack = Frame::Ack { id, ts: now_ms() };
                 if let Some(tx) = self.0.conns.lock().unwrap().get(&from).cloned() {
                     let _ = tx.try_send(ack);
                 }
+            }
+            Frame::GroupUpdate {
+                room_id,
+                from,
+                name,
+                members,
+                creator,
+                ..
+            } => self.emit(Event::GroupUpdated {
+                room_id,
+                from,
+                name,
+                members,
+                creator,
+            }),
+            Frame::GroupDelete { room_id, from, .. } => {
+                self.emit(Event::GroupDeleted { room_id, from })
             }
             Frame::Ack { id, ts } => self.emit(Event::Ack { id, ts }),
             Frame::Typing { from, to, on } => self.emit(Event::Typing { from, to, on }),

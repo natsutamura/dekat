@@ -334,6 +334,7 @@ fn open_dm(state: State<AppState>, peerId: String) -> Result<Thread, String> {
         kind: "dm".into(),
         name,
         members: vec![peerId],
+        creator: String::new(),
         last_ts: 0,
         unread: 0,
         manual_unread: false,
@@ -368,6 +369,7 @@ fn create_group(
             name.trim().to_string()
         },
         members: all,
+        creator: st.node.id().to_string(),
         last_ts: 0,
         unread: 0,
         manual_unread: false,
@@ -391,10 +393,10 @@ fn send(state: State<AppState>, threadId: String, body: String) -> Result<(), St
         .ok_or_else(|| "thread tidak dikenal".to_string())?;
     match t.kind.as_str() {
         "group" => {
-            // Sertakan nama grup supaya anggota lain melihat nama yang benar,
-            // bukan label generik.
+            // Room id tetap dipakai walau anggota berubah, supaya riwayat grup
+            // tidak "hilang" setelah admin mengeluarkan seseorang.
             st.node
-                .send_group_named(&t.members, &body, &t.name)
+                .send_group_room(&t.id, &t.members, &body, &t.name, &t.creator)
                 .map_err(e2s)?;
         }
         "broadcast" => {
@@ -472,6 +474,88 @@ fn clear_chat(
     st.store
         .clear_thread_ex(&threadId, deleteFiles.unwrap_or(false))
         .map_err(e2s)
+}
+
+#[tauri::command]
+#[allow(non_snake_case)] // argumen camelCase biar cocok dengan invoke() di JS
+fn update_group(
+    state: State<AppState>,
+    threadId: String,
+    name: String,
+    members: Vec<String>,
+) -> Result<Thread, String> {
+    let st = state.inner().clone();
+    let mut t = st
+        .store
+        .thread(&threadId)
+        .map_err(e2s)?
+        .ok_or_else(|| "thread tidak dikenal".to_string())?;
+    if t.kind != "group" {
+        return Err("hanya grup yang bisa diubah".into());
+    }
+    let me = st.node.id().to_string();
+    // Grup lama (sebelum fitur admin) tidak punya creator; jangan kunci user.
+    if !t.creator.is_empty() && t.creator != me {
+        return Err("hanya pembuat grup yang bisa mengubah anggota".into());
+    }
+    let mut all = members;
+    all.push(me.clone());
+    all.sort();
+    all.dedup();
+    if all.len() < 2 {
+        return Err("grup minimal berisi kamu + 1 orang".into());
+    }
+    let old_members = t.members.clone();
+    let new_name = name.trim();
+    if !new_name.is_empty() {
+        t.name = new_name.to_string();
+    }
+    t.members = all.clone();
+    if t.creator.is_empty() {
+        t.creator = me;
+    }
+    st.store.ensure_thread(&t).map_err(e2s)?;
+
+    // Anggota lama ikut dikabari supaya yang dikeluarkan menghapus thread-nya,
+    // dan anggota baru langsung mengenal grup ini.
+    let mut targets = old_members;
+    targets.extend(all);
+    targets.sort();
+    targets.dedup();
+    let _ = st
+        .node
+        .send_group_update(&targets, &t.id, &t.name, &t.members, &t.creator);
+    Ok(t)
+}
+
+#[tauri::command]
+#[allow(non_snake_case)]
+fn delete_group(state: State<AppState>, threadId: String) -> Result<(), String> {
+    let st = state.inner().clone();
+    let t = st
+        .store
+        .thread(&threadId)
+        .map_err(e2s)?
+        .ok_or_else(|| "thread tidak dikenal".to_string())?;
+    if t.kind != "group" {
+        return Err("bukan grup".into());
+    }
+    if !t.creator.is_empty() && t.creator != st.node.id() {
+        return Err("hanya pembuat grup yang bisa menghapus grup".into());
+    }
+    st.store.delete_thread(&t.id).map_err(e2s)?;
+    let _ = st.node.send_group_delete(&t.members, &t.id);
+    Ok(())
+}
+
+/// Keluar dari grup: hapus salinan lokal. Anggota lain tetap punya grupnya
+/// (sama seperti aplikasi chat lain); admin bisa mengeluarkan lewat edit grup.
+#[tauri::command]
+#[allow(non_snake_case)]
+fn leave_group(state: State<AppState>, threadId: String) -> Result<(), String> {
+    let st = state.inner().clone();
+    st.store.delete_thread(&threadId).map_err(e2s)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -894,7 +978,7 @@ fn ensure_thread_for(
     kind: &str,
     members: Vec<String>,
 ) -> Thread {
-    ensure_thread_named(store, node, thread_id, kind, members, "")
+    ensure_thread_named(store, node, thread_id, kind, members, "", "")
 }
 
 /// Sama seperti `ensure_thread_for`, tapi memakai nama grup dari frame.
@@ -908,12 +992,27 @@ fn ensure_thread_named(
     kind: &str,
     members: Vec<String>,
     room_name: &str,
+    creator: &str,
 ) -> Thread {
     let from_frame = room_name.trim();
     if let Ok(Some(mut t)) = store.thread(thread_id) {
+        let mut changed = false;
         // Jangan menimpa nama khusus yang sudah ada dengan label generik.
         if !from_frame.is_empty() && t.name != from_frame {
             t.name = from_frame.to_string();
+            changed = true;
+        }
+        // Pembuat grup ikut dipelajari dari frame (grup versi lama belum punya).
+        if !creator.is_empty() && t.creator.is_empty() {
+            t.creator = creator.to_string();
+            changed = true;
+        }
+        // Daftar anggota terbaru ikut disegarkan dari frame teks.
+        if !members.is_empty() && t.members != members {
+            t.members = members;
+            changed = true;
+        }
+        if changed {
             let _ = store.ensure_thread(&t);
         }
         return t;
@@ -927,6 +1026,7 @@ fn ensure_thread_named(
             from_frame.to_string()
         },
         members,
+        creator: creator.to_string(),
         last_ts: 0,
         unread: 0,
         manual_unread: false,
@@ -948,6 +1048,7 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             mine,
             members,
             room_name,
+            room_creator,
         } => {
             let (thread_id, kind, mems) = if is_room(&to) {
                 (to.clone(), "group", members.clone().unwrap_or_default())
@@ -960,7 +1061,15 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             };
             // Nama grup ikut disimpan/diperbarui supaya anggota lain tidak
             // melihat label generik "Grup".
-            ensure_thread_named(&st.store, &st.node, &thread_id, kind, mems, &room_name);
+            ensure_thread_named(
+                &st.store,
+                &st.node,
+                &thread_id,
+                kind,
+                mems,
+                &room_name,
+                &room_creator,
+            );
             let msg = StoredMessage {
                 id,
                 thread_id: thread_id.clone(),
@@ -1023,6 +1132,71 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
         | Event::PeerStatus { .. }
         | Event::PeerProfile { .. } => {
             let _ = app.emit("lc://peers", serde_json::json!({ "peers": peers_of(&st.node) }));
+        }
+        Event::GroupUpdated {
+            room_id,
+            from,
+            name,
+            members,
+            creator,
+        } => {
+            let existing = st.store.thread(&room_id).ok().flatten();
+            let i_am_member = members.iter().any(|m| m == st.node.id());
+            // Update untuk grup yang belum kita kenal: buat thread baru, tapi
+            // hanya kalau kita memang anggota (mis. baru ditambahkan admin).
+            if existing.is_none() && !i_am_member {
+                return;
+            }
+            let mut t = match existing {
+                Some(t) => t,
+                None => Thread {
+                    id: room_id.clone(),
+                    kind: "group".into(),
+                    name: name.clone(),
+                    members: members.clone(),
+                    creator: creator.clone(),
+                    last_ts: dekat_core::proto::now_ms(),
+                    unread: 0,
+                    manual_unread: false,
+                    preview: String::new(),
+                },
+            };
+            // Hanya pembuat grup yang boleh mengubah; grup versi lama (creator
+            // kosong) tetap diterima supaya tidak terkunci.
+            if !t.creator.is_empty() && t.creator != from {
+                return;
+            }
+            if !creator.is_empty() {
+                t.creator = creator;
+            }
+            if !name.trim().is_empty() {
+                t.name = name;
+            }
+            t.members = members.clone();
+            if !i_am_member {
+                // Kita dikeluarkan dari grup: hapus thread lokal.
+                let _ = st.store.delete_thread(&room_id);
+                let _ = app.emit(
+                    "lc://group-removed",
+                    serde_json::json!({ "threadId": room_id, "by": from }),
+                );
+                return;
+            }
+            let _ = st.store.ensure_thread(&t);
+            let _ = app.emit("lc://group-updated", serde_json::json!({ "thread": t }));
+        }
+        Event::GroupDeleted { room_id, from } => {
+            let Some(t) = st.store.thread(&room_id).ok().flatten() else {
+                return;
+            };
+            if !t.creator.is_empty() && t.creator != from {
+                return;
+            }
+            let _ = st.store.delete_thread(&room_id);
+            let _ = app.emit(
+                "lc://group-deleted",
+                serde_json::json!({ "threadId": room_id, "by": from }),
+            );
         }
         Event::FileOffer {
             id,
@@ -1289,6 +1463,277 @@ fn fatal(app: &tauri::AppHandle, msg: &str) -> ! {
     std::process::exit(1);
 }
 
+/// Tampilkan window utama, termasuk memulihkannya dari keadaan minimized.
+///
+/// `show()` saja tidak cukup di Windows: `ShowWindow(SW_SHOW)` pada window yang
+/// sedang minimized tidak mengembalikannya ke ukuran normal, jadi klik tray
+/// terlihat seperti tidak melakukan apa-apa. `unminimize()` melakukan
+/// `SW_RESTORE` lebih dulu.
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// Autostart: jalankan Dekat otomatis saat user login.
+///
+/// Windows memakai nilai `Run` di HKCU (tanpa admin, sama seperti installer
+/// per-user). Linux memakai file `.desktop` di `~/.config/autostart`.
+#[cfg(windows)]
+mod autostart {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    const VALUE: &str = "Dekat";
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    fn reg(args: &[&str]) -> std::io::Result<std::process::Output> {
+        Command::new("reg")
+            .args(args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+    }
+
+    pub fn is_enabled() -> bool {
+        reg(&["query", KEY, "/v", VALUE])
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    pub fn set_enabled(enabled: bool) -> Result<(), String> {
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let val = format!("\"{}\"", exe.display());
+            let args = ["add", KEY, "/v", VALUE, "/t", "REG_SZ", "/d", val.as_str(), "/f"];
+            let out = reg(&args).map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+            }
+        } else {
+            let _ = reg(&["delete", KEY, "/v", VALUE, "/f"]);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+mod autostart {
+    use std::path::PathBuf;
+
+    fn desktop_file() -> Option<PathBuf> {
+        let home = std::env::var("HOME").ok()?;
+        Some(PathBuf::from(home).join(".config/autostart/dekat.desktop"))
+    }
+
+    pub fn is_enabled() -> bool {
+        desktop_file().map(|p| p.exists()).unwrap_or(false)
+    }
+
+    pub fn set_enabled(enabled: bool) -> Result<(), String> {
+        let path = desktop_file().ok_or("HOME tidak diketahui")?;
+        if enabled {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let content = format!(
+                "[Desktop Entry]\nType=Application\nName=Dekat\nExec={}\nX-GNOME-Autostart-enabled=true\n",
+                exe.display()
+            );
+            std::fs::write(&path, content).map_err(|e| e.to_string())?;
+        } else if path.exists() {
+            std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn autostart_enabled() -> bool {
+    autostart::is_enabled()
+}
+
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<(), String> {
+    autostart::set_enabled(enabled)
+}
+
+// ---------- update dari GitHub Releases ----------
+
+#[derive(Serialize)]
+struct UpdateInfo {
+    current: String,
+    latest: String,
+    available: bool,
+    notes: String,
+    page_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    download_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    asset_name: Option<String>,
+}
+
+/// `v0.3.3` / `0.3.3-beta` → `(0, 3, 3)`.
+fn version_tuple(raw: &str) -> (u32, u32, u32) {
+    let s = raw.trim().trim_start_matches('v');
+    let mut parts = s.split(|c: char| c == '.' || c == '-' || c == '+');
+    let mut next = || parts.next().and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+    (next(), next(), next())
+}
+
+#[tauri::command]
+fn app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+/// Tanya GitHub rilis terbaru. Tidak menulis apa pun ke disk.
+///
+/// HTTP-nya blocking, jadi dijalankan di blocking pool supaya UI tetap responsif.
+#[tauri::command]
+async fn check_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
+    const API: &str = "https://api.github.com/repos/natsutamura/dekat/releases/latest";
+    let current = app.package_info().version.to_string();
+    let (latest, page_url, notes, download_url, asset_name) =
+        tauri::async_runtime::spawn_blocking(move || -> Result<(String, String, String, Option<String>, Option<String>), String> {
+            let resp = ureq::get(API)
+                .set("User-Agent", "Dekat-Updater")
+                .set("Accept", "application/vnd.github+json")
+                .call()
+                .map_err(|e| format!("gagal menghubungi GitHub: {e}"))?;
+            let v: serde_json::Value = resp
+                .into_json()
+                .map_err(|e| format!("respons GitHub tidak valid: {e}"))?;
+            let latest = v
+                .get("tag_name")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            if latest.is_empty() {
+                return Err("rilis terbaru tidak punya tag versi".into());
+            }
+            let page_url = v
+                .get("html_url")
+                .and_then(|x| x.as_str())
+                .unwrap_or("https://github.com/natsutamura/dekat/releases")
+                .to_string();
+            let notes = v
+                .get("body")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .chars()
+                .take(1200)
+                .collect::<String>();
+
+            // Prioritas: installer NSIS (bisa /S), lalu MSI, terakhir AppImage.
+            let mut download_url = None;
+            let mut asset_name = None;
+            if let Some(assets) = v.get("assets").and_then(|a| a.as_array()) {
+                for want in ["setup.exe", ".msi", ".appimage"] {
+                    if let Some(a) = assets.iter().find(|a| {
+                        a.get("name")
+                            .and_then(|n| n.as_str())
+                            .map(|n| n.to_lowercase().ends_with(want))
+                            .unwrap_or(false)
+                    }) {
+                        download_url = a
+                            .get("browser_download_url")
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.to_string());
+                        asset_name =
+                            a.get("name").and_then(|x| x.as_str()).map(|s| s.to_string());
+                        if download_url.is_some() {
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok((latest, page_url, notes, download_url, asset_name))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+    let available = version_tuple(&latest) > version_tuple(&current);
+    Ok(UpdateInfo {
+        current,
+        latest,
+        available,
+        notes,
+        page_url,
+        download_url,
+        asset_name,
+    })
+}
+
+/// Unduh installer rilis terbaru lalu jalankan. Windows: installer NSIS/MSI
+/// akan menggantikan aplikasi; proses ini keluar supaya file exe tidak terkunci.
+#[tauri::command]
+#[allow(non_snake_case)] // biar cocok dengan invoke({ assetName })
+async fn install_update(
+    app: tauri::AppHandle,
+    url: String,
+    assetName: String,
+) -> Result<(), String> {
+    const PREFIX: &str = "https://github.com/natsutamura/dekat/releases/download/";
+    if !url.starts_with(PREFIX) {
+        return Err("URL update bukan dari rilis resmi Dekat".into());
+    }
+    let is_msi = assetName.to_lowercase().ends_with(".msi");
+    let is_appimage = assetName.to_lowercase().ends_with(".appimage");
+    if !is_msi && !is_appimage && !assetName.to_lowercase().ends_with("setup.exe") {
+        return Err("aset update tidak dikenal".into());
+    }
+    let filename = if is_msi {
+        "Dekat-update.msi"
+    } else if is_appimage {
+        "Dekat-update.AppImage"
+    } else {
+        "Dekat-update-setup.exe"
+    };
+    let path = std::env::temp_dir().join(filename);
+    let url2 = url.clone();
+    let path2 = path.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let resp = ureq::get(&url2)
+            .set("User-Agent", "Dekat-Updater")
+            .call()
+            .map_err(|e| format!("gagal mengunduh update: {e}"))?;
+        let mut reader = resp.into_reader();
+        let mut file = std::fs::File::create(&path2).map_err(|e| e.to_string())?;
+        std::io::copy(&mut reader, &mut file).map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    #[cfg(windows)]
+    {
+        if is_msi {
+            let msi = path.to_string_lossy().to_string();
+            std::process::Command::new("msiexec")
+                .args(["/i", msi.as_str(), "/qb", "/norestart"])
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        } else {
+            std::process::Command::new(&path)
+                .arg("/S")
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        // Beri installer waktu memulai sebelum process ini keluar.
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        app.exit(0);
+    }
+    #[cfg(not(windows))]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        let _ = app.opener().open_path(path.to_string_lossy().to_string(), None::<&str>);
+    }
+    Ok(())
+}
+
 fn main() {
     // Single-instance: membuka app lagi (mis. dari menu) cukup memunculkan
     // window yang sudah ada — termasuk yang sedang tersembunyi di tray — bukan
@@ -1302,11 +1747,7 @@ fn main() {
     let mut builder = tauri::Builder::default();
     if !dev_multi {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
+            show_main(app);
         }));
     }
 
@@ -1338,12 +1779,7 @@ fn main() {
                     .menu(&tray_menu)
                     .show_menu_on_left_click(false)
                     .on_menu_event(|app, event| match event.id.as_ref() {
-                        "show" => {
-                            if let Some(w) = app.get_webview_window("main") {
-                                let _ = w.show();
-                                let _ = w.set_focus();
-                            }
-                        }
+                        "show" => show_main(app),
                         "quit" => app.exit(0),
                         _ => {}
                     })
@@ -1354,11 +1790,7 @@ fn main() {
                             ..
                         } = event
                         {
-                            let app = tray.app_handle();
-                            if let Some(w) = app.get_webview_window("main") {
-                                let _ = w.show();
-                                let _ = w.set_focus();
-                            }
+                            show_main(tray.app_handle());
                         }
                     });
                 if let Some(icon) = app.default_window_icon() {
@@ -1464,6 +1896,9 @@ fn main() {
             mark_read,
             set_unread,
             clear_chat,
+            update_group,
+            delete_group,
+            leave_group,
             set_status,
             set_display_name,
             pairing_qr,
@@ -1483,7 +1918,12 @@ fn main() {
             call_offer,
             call_answer,
             call_ice,
-            call_end
+            call_end,
+            autostart_enabled,
+            set_autostart,
+            app_version,
+            check_update,
+            install_update
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {

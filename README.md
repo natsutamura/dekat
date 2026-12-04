@@ -8,11 +8,24 @@ Tampilan mengikuti iMessage: bubble chat, tema dark/light, status online/idle/DN
 > memindahkan riwayat lama (`lanchat.db` → `dekat.db`, `~/.lanchat` → `~/.dekat`) saat pertama dijalankan.
 > Env var ikut berubah: `LANCHAT_*` → `DEKAT_*`.
 
-Status: **M0–M3 selesai, M5/M6 hampir** — app desktop Tauri v2, chat & grup, kirim file (resume otomatis),
-panggilan suara 1:1 & grup (mesh), indikator bicara, pilih mikrofon, nama + foto profil,
-TLS 1.3 dengan autentikasi Ed25519, pairing QR, installer Windows/Linux.
+Status: **M0–M4 desktop selesai** — app desktop Tauri v2, chat & grup, kelola anggota grup
+(admin = pembuat grup), kirim file (resume otomatis), panggilan suara 1:1 & grup (mesh),
+indikator bicara, pilih mikrofon, nama + foto profil, TLS 1.3 dengan autentikasi Ed25519,
+pairing QR, autostart, update langsung dari GitHub, installer Windows/Linux.
 
-Yang belum: video call, updater (repo masih private), code signing (butuh sertifikat), Android.
+Yang belum: video call, code signing (butuh sertifikat), Android.
+
+## Baru di v0.3.4
+
+- **Update dari dalam aplikasi** — Pengaturan → **Cek update**. Versi baru diunduh dari
+  GitHub Releases dan installernya dijalankan otomatis (Windows), tanpa install ulang manual.
+- **Kelola grup** — pembuat grup menjadi admin: ganti nama, tambah/keluarkan anggota, atau
+  hapus grup. Anggota lain bisa keluar sendiri. Perubahan langsung disebar ke peer yang online.
+- **Zoom-out lebih jauh** — batas zoom turun dari 80% ke **50%**, jadi gambar ikut mengecil
+  sekitar 37% saat di-zoom out maksimal.
+- **Autostart** — toggle "Jalankan saat login" di Pengaturan (Windows Run / `.desktop` Linux).
+- Perbaikan: tombol `+` tidak hilang lagi saat jendela dikecilkan, tombol lampiran & kirim
+  sejajar dengan chat bar, dan klik tray memulihkan jendela yang sedang di-minimize.
 
 ## Jalanin app desktop
 
@@ -48,6 +61,7 @@ Kalau jaringan memblok multicast, tambahkan seed manual: `--seed 10.10.1.28:4123
 |---|---|
 | Chat 1:1 (DM) | ✅ dua arah, terbukti di app nyata |
 | Group chat | ✅ room deterministik dari daftar anggota |
+| Kelola grup | ✅ admin (pembuat grup): ganti nama, tambah/keluarkan anggota, hapus grup; anggota bisa keluar |
 | Broadcast ke semua peer | ✅ |
 | Riwayat lokal | ✅ SQLite, persisten antar restart |
 | Clear chat | ✅ klik kanan thread → hapus semua pesan |
@@ -58,13 +72,15 @@ Kalau jaringan memblok multicast, tambahkan seed manual: `--seed 10.10.1.28:4123
 | Status online / idle / DND | ✅ + tersebar real-time ke peer |
 | Tema dark / light | ✅ |
 | Custom bubble (warna, radius) | ✅ di Pengaturan |
-| Zoom teks chat | ✅ `Ctrl + +`, `Ctrl + -`, `Ctrl + 0`, `Ctrl + scroll` |
+| Zoom chat | ✅ 50%–160% `Ctrl + +`, `Ctrl + -`, `Ctrl + 0`, `Ctrl + scroll` (gambar & kartu ikut) |
 | Window resize | ✅ bebas (min 720×480) |
 | Avatar inisial + status dot | ✅ badge di pojok avatar, klik untuk ganti status |
 | Draft per chat | ✅ ketikan belum terkirim tidak pindah saat ganti percakapan |
 | Emoji picker | ✅ |
 | Notifikasi in-app (toast) | ✅ |
-| Tray icon | ✅ tombol close menyembunyikan ke tray; menu Buka/Keluar |
+| Tray icon | ✅ tombol close menyembunyikan ke tray; klik tray / menu Buka memulihkan jendela |
+| Autostart | ✅ toggle "Jalankan saat login" di Pengaturan |
+| Update in-app | ✅ cek versi + unduh & pasang installer dari GitHub Releases |
 | Kirim file (DM, chunked + sha256) | ✅ tombol lampiran / drag & drop |
 | Voice call 1:1 (WebRTC) | ✅ mute, timer, popup panggilan masuk |
 | Video call / group call | ⬜ M5-lanjut |
@@ -87,7 +103,7 @@ browser tanpa Tauri (data contoh).
 ## Test
 
 ```bash
-cargo test                       # 28 test (21 unit + 7 integrasi dua node nyata)
+cargo test                       # 50 test (25 unit + 25 integrasi dua node nyata)
 bash scripts/e2e-m0.sh           # dua instance CLI chat-chatan
 bash scripts/e2e-ui.sh           # dua window app desktop, chat + zoom + tema
 bash scripts/e2e-file.sh         # transfer file via CLI + verifikasi sha256
@@ -99,9 +115,11 @@ bash scripts/e2e-call.sh         # signalling call: offer → answer → ice →
 
 ## Keamanan (status jujur)
 
-Masih plaintext: id node berasal dari public key Ed25519, tapi frame belum ditandatangani
-dan TLS belum aktif. **Jangan dipakai di jaringan yang tidak dipercaya** sampai TLS +
-pinning TOFU + signature per pesan selesai. Ini pekerjaan M1-lanjut yang belum dikerjakan.
+Transport sudah **TLS 1.3** dan identitas peer diautentikasi Ed25519 saat handshake.
+Yang belum: **pinning TOFU** dan **tanda tangan per pesan** (isi frame teks belum
+ditandatangani), jadi kepercayaan masih bergantung pada sertifikat self-signed yang
+dibuat lokal. Untuk percakapan sensitif, jangan dipakai di jaringan yang tidak dipercaya
+sampai dua hal itu selesai.
 
 ## Catatan platform
 
@@ -109,6 +127,8 @@ pinning TOFU + signature per pesan selesai. Ini pekerjaan M1-lanjut yang belum d
   pertama listen — wajib diizinkan, kalau tidak peer tidak bisa connect.
 - **Linux**: butuh `libwebkit2gtk-4.1`. Di X11 tanpa compositor, window bisa tampak abu-abu
   saat tidak fokus (xfwm4 `inactive_opacity`), bukan bug app.
+- **Update**: cek versi butuh internet ke GitHub. Di Windows installer dijalankan otomatis;
+  di Linux berkas AppImage diunduh dan dibuka. Chat tetap 100% LAN tanpa internet.
 - **Android**: belum dibangun; wajib `MulticastLock` + izin `NEARBY_WIFI_DEVICES` untuk discovery.
 - **WiFi kampus/kantor**: AP/client isolation memblok P2P sepenuhnya — tidak bisa diakali dari app.
 
@@ -116,4 +136,5 @@ pinning TOFU + signature per pesan selesai. Ini pekerjaan M1-lanjut yang belum d
 
 ![Discovery](docs/screens/app-01-discovery.png)
 ![Chat](docs/screens/app-03-chat.png)
+![Edit grup](docs/screens/app-07-group-edit.png)
 ![Dark](docs/screens/app-06-dark.png)

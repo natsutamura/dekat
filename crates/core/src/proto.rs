@@ -139,6 +139,25 @@ pub enum Frame {
         /// karena room id deterministik tidak menyimpan nama apa pun.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         room_name: String,
+        /// Node id pembuat grup (admin). Kosong untuk grup lama / DM.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        room_creator: String,
+    },
+    /// Perubahan keanggotaan/nama grup oleh admin.
+    GroupUpdate {
+        room_id: String,
+        from: String,
+        name: String,
+        members: Vec<String>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        creator: String,
+        ts: u64,
+    },
+    /// Admin menghapus grup; penerima menghapus thread lokalnya.
+    GroupDelete {
+        room_id: String,
+        from: String,
+        ts: u64,
     },
     Ack {
         id: String,
@@ -367,6 +386,7 @@ mod tests {
             body: "hai".into(),
             members: None,
             room_name: String::new(),
+            room_creator: String::new(),
         };
         let j = serde_json::to_string(&f).unwrap();
         assert!(j.contains("\"t\":\"text\""), "{j}");
