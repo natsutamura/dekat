@@ -15,6 +15,14 @@ pairing QR, autostart, update langsung dari GitHub, installer Windows/Linux.
 
 Yang belum: video call, code signing (butuh sertifikat), Android.
 
+## Baru di v0.3.6
+
+- **Update in-app benar-benar berfungsi** — field `download_url`/`asset_name` sekarang
+  dikirim sebagai `downloadUrl`/`assetName`, sesuai yang dibaca UI. Sebelumnya tombol
+  "Unduh & pasang" tidak pernah mendapat URL installer (pesan "aset installer tidak ditemukan").
+- **Tombol X Pengaturan** tidak lagi menimpa input saat modal di-scroll.
+- **Cek update** memakai halaman rilis GitHub (bukan API), jadi tidak kena 403 rate limit.
+
 ## Baru di v0.3.5
 
 - **Popup pesan baru** — jendela kecil always-on-top saat app di belakang; klik di mana saja

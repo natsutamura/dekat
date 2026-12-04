@@ -1749,6 +1749,7 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
 // ---------- update dari GitHub Releases ----------
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct UpdateInfo {
     current: String,
     latest: String,
@@ -1759,6 +1760,31 @@ struct UpdateInfo {
     download_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     asset_name: Option<String>,
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    /// UI membaca `downloadUrl`/`assetName`; pastikan serde benar-benar
+    /// mengirim camelCase (bukan `download_url`/`asset_name`).
+    #[test]
+    fn update_info_dikirim_camel_case() {
+        let u = UpdateInfo {
+            current: "0.3.6".into(),
+            latest: "v0.3.7".into(),
+            available: true,
+            notes: String::new(),
+            page_url: "https://example.test/release".into(),
+            download_url: Some("https://example.test/setup.exe".into()),
+            asset_name: Some("Dekat-setup.exe".into()),
+        };
+        let v = serde_json::to_value(&u).unwrap();
+        assert!(v.get("downloadUrl").is_some(), "downloadUrl harus ada: {v}");
+        assert!(v.get("assetName").is_some(), "assetName harus ada: {v}");
+        assert!(v.get("pageUrl").is_some(), "pageUrl harus ada: {v}");
+        assert!(v.get("download_url").is_none(), "snake_case tidak boleh dikirim: {v}");
+    }
 }
 
 /// `v0.3.3` / `0.3.3-beta` → `(0, 3, 3)`.
