@@ -241,11 +241,13 @@ mod pairing_tests {
 #[tauri::command]
 async fn add_peer_uri(state: State<'_, AppState>, uri: String) -> Result<String, String> {
     let addr = parse_pairing_uri(&uri)?;
-    state
-        .node
-        .connect_peer(addr)
-        .await
-        .map_err(|e| format!("gagal menyambung ke {addr}: {e}"))?;
+    // `connect_peer` menunggu seluruh umur koneksi (handshake → chat → putus).
+    // Kalau di-await di sini, tombol "Sambungkan" menggantung selamanya. Jalankan
+    // di background dan biarkan event `lc://peers` yang memperbarui UI.
+    let node = state.inner().node.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = node.connect_peer(addr).await;
+    });
     Ok(addr.to_string())
 }
 
@@ -556,6 +558,17 @@ fn leave_group(state: State<AppState>, threadId: String) -> Result<(), String> {
     let st = state.inner().clone();
     st.store.delete_thread(&threadId).map_err(e2s)?;
     Ok(())
+}
+
+/// Hapus percakapan (thread) dari perangkat ini saja.
+///
+/// Berguna untuk membuang thread lama / kontak yang tidak diinginkan dari
+/// daftar. Peer-nya tetap ada di jaringan dan bisa memulai chat lagi.
+#[tauri::command]
+#[allow(non_snake_case)]
+fn delete_conversation(state: State<AppState>, threadId: String) -> Result<(), String> {
+    let st = state.inner().clone();
+    st.store.delete_thread(&threadId).map_err(e2s)
 }
 
 #[tauri::command]
@@ -1899,6 +1912,7 @@ fn main() {
             update_group,
             delete_group,
             leave_group,
+            delete_conversation,
             set_status,
             set_display_name,
             pairing_qr,

@@ -976,12 +976,18 @@ impl Node {
             loop {
                 tick.tick().await;
                 let now = now_ms();
+                // Koneksi TCP yang masih hidup adalah bukti peer online. Tanpa ini,
+                // jaringan yang memblok multicast akan membuat peer hasil pairing
+                // manual "offline" setelah PEER_TTL_SECS walau koneksinya hidup.
+                let live: HashSet<String> = self.0.conns.lock().unwrap().keys().cloned().collect();
                 let dead: Vec<String> = {
                     let peers = self.0.peers.lock().unwrap();
                     peers
                         .values()
                         .filter(|p| {
-                            p.online && now.saturating_sub(p.last_seen) > PEER_TTL_SECS as u64 * 1000
+                            p.online
+                                && !live.contains(&p.id)
+                                && now.saturating_sub(p.last_seen) > PEER_TTL_SECS as u64 * 1000
                         })
                         .map(|p| p.id.clone())
                         .collect()
@@ -1200,7 +1206,7 @@ impl Node {
                     "{pname} terhubung tanpa verifikasi identitas — isi chat tidak dijamin aman"
                 )));
                 // Frame ini bukan Auth, jadi harus tetap diproses sebagai frame biasa.
-                self.handle_frame(other).await.ok();
+                self.handle_frame(other, &pid).await.ok();
                 false
             }
             None => return Ok(()),
@@ -1233,7 +1239,7 @@ impl Node {
             }
             // Peer lama tidak mengirim profil: bukan masalah, nama dari Hello dipakai.
             Ok(Some(other)) => {
-                self.handle_frame(other).await.ok();
+                self.handle_frame(other, &pid).await.ok();
             }
             Ok(None) => return Ok(()),
             Err(_) => {}
@@ -1277,7 +1283,7 @@ impl Node {
         let res = loop {
             match read_frame(&mut rd).await {
                 Ok(Some(f)) => {
-                    if let Err(e) = self.handle_frame(f).await {
+                    if let Err(e) = self.handle_frame(f, &pid).await {
                         tracing::debug!("handle_frame: {e:#}");
                     }
                 }
@@ -1291,7 +1297,27 @@ impl Node {
         res
     }
 
-    async fn handle_frame(&self, f: Frame) -> Result<()> {
+    /// `conn_peer` = id peer yang sudah diautentikasi lewat TLS di koneksi ini.
+    ///
+    /// Semua frame yang membawa `from`/`id` **wajib** cocok dengan `conn_peer`.
+    /// Tanpa pengikat ini, peer mana pun bisa mengirim frame yang mengaku dari
+    /// orang lain — cukup untuk memunculkan kontak palsu atau memalsukan pesan.
+    async fn handle_frame(&self, f: Frame, conn_peer: &str) -> Result<()> {
+        match &f {
+            Frame::Profile { id, .. } if id.as_str() != conn_peer => return Ok(()),
+            Frame::Text { from, .. } if from.as_str() != conn_peer => return Ok(()),
+            Frame::Typing { from, .. } if from.as_str() != conn_peer => return Ok(()),
+            Frame::Read { from, .. } if from.as_str() != conn_peer => return Ok(()),
+            Frame::Presence { id, .. } if id.as_str() != conn_peer => return Ok(()),
+            Frame::FileOffer { from, .. } if from.as_str() != conn_peer => return Ok(()),
+            Frame::CallOffer { from, .. } if from.as_str() != conn_peer => return Ok(()),
+            Frame::CallAnswer { from, .. } if from.as_str() != conn_peer => return Ok(()),
+            Frame::CallIce { from, .. } if from.as_str() != conn_peer => return Ok(()),
+            Frame::CallEnd { from, .. } if from.as_str() != conn_peer => return Ok(()),
+            Frame::GroupUpdate { from, .. } if from.as_str() != conn_peer => return Ok(()),
+            Frame::GroupDelete { from, .. } if from.as_str() != conn_peer => return Ok(()),
+            _ => {}
+        }
         match f {
             Frame::Hello { .. } => {}
             // Auth hanya diproses di fase handshake (run_conn). Kalau muncul lagi
@@ -1335,6 +1361,16 @@ impl Node {
                         p.online = true;
                     }
                 }
+                // Nama tampilan diambil dari profil peer yang sudah terautentikasi,
+                // bukan dari field frame yang bisa dipalsukan.
+                let from_name = {
+                    let peers = self.0.peers.lock().unwrap();
+                    peers
+                        .get(&from)
+                        .map(|p| p.name.clone())
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or(from_name)
+                };
                 self.emit(Event::Text {
                     id: id.clone(),
                     from: from.clone(),
@@ -1600,5 +1636,69 @@ impl Node {
 
     fn remove_conn(&self, peer_id: &str) {
         self.0.conns.lock().unwrap().remove(peer_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(name: &str) -> Config {
+        let dir = std::env::temp_dir().join(format!("dekat-bind-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut c = Config::new(name, dir);
+        c.port = 0;
+        c.discovery = false;
+        c
+    }
+
+    /// Regresi: frame `Text` hanya boleh diterima kalau `from` sama dengan peer
+    /// yang terautentikasi di koneksi itu. Tanpa ini, siapa pun bisa memunculkan
+    /// kontak/nama palsu di daftar percakapan.
+    #[tokio::test]
+    async fn tolak_text_dengan_from_palsu_dan_terima_yang_asli() {
+        let b = Node::start(cfg("b")).await.unwrap();
+        let mut ev = b.subscribe();
+        let me = b.id().to_string();
+
+        let spoof = Frame::Text {
+            id: "m-palsu".into(),
+            from: "victim0000000000".into(),
+            from_name: "Korban".into(),
+            to: me.clone(),
+            ts: now_ms(),
+            body: "halo palsu".into(),
+            members: None,
+            room_name: String::new(),
+            room_creator: String::new(),
+        };
+        b.handle_frame(spoof, "attacker00000000").await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(150), ev.recv())
+                .await
+                .is_err(),
+            "frame dengan from palsu harus dibuang"
+        );
+
+        let asli = Frame::Text {
+            id: "m-asli".into(),
+            from: "attacker00000000".into(),
+            from_name: "Penyerang".into(),
+            to: me,
+            ts: now_ms(),
+            body: "halo asli".into(),
+            members: None,
+            room_name: String::new(),
+            room_creator: String::new(),
+        };
+        b.handle_frame(asli, "attacker00000000").await.unwrap();
+        match tokio::time::timeout(std::time::Duration::from_secs(1), ev.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Event::Text { body, .. } => assert_eq!(body, "halo asli"),
+            other => panic!("event tak terduga: {other:?}"),
+        }
     }
 }

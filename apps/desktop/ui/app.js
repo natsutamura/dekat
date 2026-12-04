@@ -682,6 +682,24 @@ async function clearChatFlow(t) {
   }
 }
 
+/** Hapus satu percakapan dari perangkat ini (bukan menghapus kontak di jaringan). */
+async function deleteConversationFlow(t) {
+  const ok = await confirmModal({
+    title: "Hapus percakapan",
+    body: `Percakapan dengan "${t.name}" akan dihapus dari perangkat ini. Perangkat lain tidak terpengaruh.`,
+    confirmLabel: "Hapus",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await invoke("delete_conversation", { threadId: t.id });
+    removeThreadLocal(t.id);
+    toast("Percakapan dihapus", t.name);
+  } catch (err) {
+    toast("Gagal hapus percakapan", String(err));
+  }
+}
+
 function showThreadMenu(e, t) {
   const unread = threadUnread(t);
   showMenu(e.clientX, e.clientY, [
@@ -694,7 +712,7 @@ function showThreadMenu(e, t) {
     },
     ...(t.kind === "group"
       ? [{ label: "Edit grup…", run: () => editGroupModal(t) }]
-      : []),
+      : [{ label: "Hapus percakapan…", danger: true, run: () => deleteConversationFlow(t) }]),
     { label: "Bersihkan chat…", danger: true, run: () => clearChatFlow(t) },
   ]);
 }
@@ -1390,7 +1408,7 @@ async function boot() {
       { label: "Info percakapan", run: () => threadInfoModal(t) },
       ...(t.kind === "group"
         ? [{ label: "Edit grup…", run: () => editGroupModal(t) }]
-        : []),
+        : [{ label: "Hapus percakapan…", danger: true, run: () => deleteConversationFlow(t) }]),
       { label: "Bersihkan chat…", danger: true, run: () => clearChatFlow(t) },
     ]);
   };

@@ -65,6 +65,7 @@ Kalau jaringan memblok multicast, tambahkan seed manual: `--seed 10.10.1.28:4123
 | Broadcast ke semua peer | ✅ |
 | Riwayat lokal | ✅ SQLite, persisten antar restart |
 | Clear chat | ✅ klik kanan thread → hapus semua pesan |
+| Hapus percakapan | ✅ klik kanan thread → hapus thread dari perangkat ini (peer tetap di jaringan) |
 | Mark read / unread | ✅ badge unread + tanda manual |
 | Typing indicator | ✅ (DM) |
 | Progress transfer file | ✅ |
@@ -116,6 +117,9 @@ bash scripts/e2e-call.sh         # signalling call: offer → answer → ice →
 ## Keamanan (status jujur)
 
 Transport sudah **TLS 1.3** dan identitas peer diautentikasi Ed25519 saat handshake.
+Setiap frame yang membawa `from`/`id` diverifikasi harus sama dengan identitas peer
+di koneksi TLS itu, dan nama pengirim diambil dari profil peer yang terautentikasi —
+jadi peer tidak bisa memunculkan kontak atau pesan atas nama orang lain.
 Yang belum: **pinning TOFU** dan **tanda tangan per pesan** (isi frame teks belum
 ditandatangani), jadi kepercayaan masih bergantung pada sertifikat self-signed yang
 dibuat lokal. Untuk percakapan sensitif, jangan dipakai di jaringan yang tidak dipercaya
