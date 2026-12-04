@@ -1948,7 +1948,7 @@ fn main() {
                 let _ = window.hide();
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
             // Harus dipanggil sebelum notifikasi pertama.
             register_aumid();
 
@@ -2059,6 +2059,20 @@ fn main() {
                 popup_gen: Mutex::new(0),
             });
             app.manage(state.clone());
+
+            // Autostart default: nyalakan sekali saat install pertama atau
+            // setelah update (versi berubah). Kalau user mematikan toggle-nya,
+            // setelan itu dihormati sampai versi berikutnya. Mode dev/multi-
+            // instance (DEKAT_PORT/DEKAT_DIR) tidak menyentuh setelan mesin.
+            if !dev_multi {
+                let current_ver = app.package_info().version.to_string();
+                let stored_ver = state.store.get_setting("autostart_version").ok().flatten();
+                if stored_ver.as_deref() != Some(current_ver.as_str())
+                    && autostart::set_enabled(true).is_ok()
+                {
+                    let _ = state.store.set_setting("autostart_version", &current_ver);
+                }
+            }
 
             // Jendela popup notifikasi: kecil, always-on-top, tanpa fokus.
             // Dibuat sekali (hidden) supaya sudah ter-load saat pesan pertama

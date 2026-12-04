@@ -79,9 +79,9 @@ Kalau jaringan memblok multicast, tambahkan seed manual: `--seed 10.10.1.28:4123
 | Draft per chat | ✅ ketikan belum terkirim tidak pindah saat ganti percakapan |
 | Emoji picker | ✅ |
 | Notifikasi in-app (toast) | ✅ |
-| Popup pesan baru | ✅ jendela kecil always-on-top saat app di belakang; klik Buka untuk membuka chat |
+| Popup pesan baru | ✅ jendela kecil always-on-top saat app di belakang; klik di mana saja untuk membuka chat |
 | Tray icon | ✅ tombol close menyembunyikan ke tray; klik tray / menu Buka memulihkan jendela |
-| Autostart | ✅ toggle "Jalankan saat login" di Pengaturan |
+| Autostart | ✅ aktif otomatis saat install/update, toggle "Jalankan saat login" di Pengaturan |
 | Update in-app | ✅ cek versi + unduh & pasang installer dari GitHub Releases |
 | Kirim file (DM, chunked + sha256) | ✅ tombol lampiran / drag & drop |
 | Voice call 1:1 (WebRTC) | ✅ mute, timer, popup panggilan masuk |

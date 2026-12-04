@@ -800,6 +800,7 @@ function settingsModal() {
   const s = S.settings;
   const colors = ["#0b84ff", "#34c759", "#ff375f", "#af52de", "#ff9f0a", "#5e5ce6", "#2c2c2e", "#00c7be"];
   openModal(`
+    <div class="modal-head"><button class="modal-x" id="st-close-x" title="Tutup">✕</button></div>
     <h3>Profil</h3>
     <div class="profile-edit">
       <div class="avatar big me" id="pf-avatar">${initials(S.me.name)}</div>
@@ -852,6 +853,7 @@ function settingsModal() {
       <button class="btn primary" id="st-done">Selesai</button>
     </div>`);
   // --- profil ---
+  $("st-close-x").onclick = closeModal;
   const pfAv = $("pf-avatar");
   const paintPfAv = () => {
     pfAv.innerHTML = "";
