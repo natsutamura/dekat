@@ -139,6 +139,8 @@ body{
 /* Tempel lampiran & kirim tepat di tengah tinggi input, bukan digeser margin. */
 .chatbar > .circle,.chatbar > .send{align-self:center}
 .send.ready{opacity:1}
+.send:disabled,.circle:disabled{opacity:.25;cursor:not-allowed}
+.inputwrap textarea:disabled{opacity:.55;cursor:not-allowed}
 .send:active{transform:scale(.92)}
 .send svg{width:15px;height:15px}
 

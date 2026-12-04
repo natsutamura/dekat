@@ -68,6 +68,21 @@ struct Bootstrap {
     threads: Vec<Thread>,
     peers: Vec<PeerDto>,
     settings: Settings,
+    /// Node id yang diblokir user ini (disimpan di tabel settings).
+    blocked: Vec<String>,
+}
+
+fn blocked_ids(store: &Store) -> Vec<String> {
+    store
+        .get_setting("blocked")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn is_blocked(store: &Store, id: &str) -> bool {
+    blocked_ids(store).iter().any(|x| x == id)
 }
 
 fn read_settings(store: &Store) -> Settings {
@@ -310,6 +325,7 @@ fn bootstrap(state: State<AppState>) -> Result<Bootstrap, String> {
         threads: st.store.threads().map_err(e2s)?,
         peers: peers_of(&st.node),
         settings: read_settings(&st.store),
+        blocked: blocked_ids(&st.store),
     })
 }
 
@@ -396,6 +412,9 @@ fn send(state: State<AppState>, threadId: String, body: String) -> Result<(), St
         .thread(&threadId)
         .map_err(e2s)?
         .ok_or_else(|| "thread tidak dikenal".to_string())?;
+    if t.kind == "dm" && is_blocked(&st.store, &t.id) {
+        return Err("kontak ini diblokir".into());
+    }
     match t.kind.as_str() {
         "group" => {
             // Room id tetap dipakai walau anggota berubah, supaya riwayat grup
@@ -420,7 +439,7 @@ fn typing(state: State<AppState>, threadId: String, on: bool) -> Result<(), Stri
     let st = state.inner().clone();
     let t = st.store.thread(&threadId).map_err(e2s)?;
     if let Some(t) = t {
-        if t.kind == "dm" {
+        if t.kind == "dm" && !is_blocked(&st.store, &t.id) {
             let _ = st.node.send_typing(&t.id, on);
         }
     }
@@ -614,6 +633,9 @@ async fn send_file(
         .thread(&threadId)
         .map_err(e2s)?
         .ok_or_else(|| "thread tidak dikenal".to_string())?;
+    if t.kind == "dm" && is_blocked(&st.store, &t.id) {
+        return Err("kontak ini diblokir".into());
+    }
     let targets = targets_for(&st, &t);
     if targets.is_empty() {
         return Err("tidak ada anggota yang online di percakapan ini".into());
@@ -680,6 +702,9 @@ async fn send_file_path(
     let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
     let sha = dekat_core::files::sha256_file(&p).unwrap_or_default();
 
+    if t.kind == "dm" && is_blocked(&st.store, &t.id) {
+        return Err("kontak ini diblokir".into());
+    }
     let targets = targets_for(&st, &t);
     if targets.is_empty() {
         return Err("tidak ada anggota yang online di percakapan ini".into());
@@ -968,6 +993,36 @@ fn peers(state: State<AppState>) -> Result<Vec<PeerDto>, String> {
     Ok(peers_of(&state.node))
 }
 
+#[tauri::command]
+fn blocked_peers(state: State<AppState>) -> Vec<String> {
+    blocked_ids(&state.store)
+}
+
+/// Blokir / buka blokir satu peer. Blokir hanya berlaku di perangkat ini:
+/// pesan masuk dari peer itu tetap di-ACK oleh node (pengirim melihat
+/// "Terkirim") tetapi tidak disimpan/ditampilkan di UI.
+#[tauri::command]
+#[allow(non_snake_case)]
+fn set_blocked(
+    state: State<AppState>,
+    peerId: String,
+    blocked: bool,
+) -> Result<Vec<String>, String> {
+    let st = state.inner().clone();
+    let mut list = blocked_ids(&st.store);
+    if blocked {
+        if !list.iter().any(|x| x == &peerId) {
+            list.push(peerId.clone());
+        }
+    } else {
+        list.retain(|x| x != &peerId);
+    }
+    let json = serde_json::to_string(&list).map_err(e2s)?;
+    st.store.set_setting("blocked", &json).map_err(e2s)?;
+    st.node.set_blocked(&peerId, blocked);
+    Ok(list)
+}
+
 // ---------- pump event core → UI ----------
 
 fn thread_label(store: &Store, node: &Node, id: &str) -> String {
@@ -1066,6 +1121,11 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             room_name,
             room_creator,
         } => {
+            // Blokir senyap: frame sudah di-ACK oleh core, jadi pengirim tetap
+            // melihat "Terkirim"; di sini pesannya tidak disimpan/ditampilkan.
+            if !mine && is_blocked(&st.store, &from) {
+                return;
+            }
             let (thread_id, kind, mems) = if is_room(&to) {
                 (to.clone(), "group", members.clone().unwrap_or_default())
             } else if to == BROADCAST {
@@ -1152,6 +1212,9 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             let _ = app.emit("lc://ack", serde_json::json!({ "messageId": id, "ts": ts }));
         }
         Event::Typing { from, to, on } => {
+            if is_blocked(&st.store, &from) {
+                return;
+            }
             let thread_id = if from == st.node.id() { to } else { from.clone() };
             let _ = app.emit(
                 "lc://typing",
@@ -1163,6 +1226,9 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             up_to_ts,
             ..
         } => {
+            if is_blocked(&st.store, &from) {
+                return;
+            }
             let _ = st.store.mark_receipt_read(&from, up_to_ts);
             let _ = app.emit(
                 "lc://read",
@@ -1253,7 +1319,7 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
         } => {
             // hanya file masuk yang perlu dicatat di thread; yang keluar sudah
             // disimpan oleh command send_file (biar tidak dobel)
-            if mine {
+            if mine || is_blocked(&st.store, &from) {
                 return;
             }
             let thread_id = from.clone();
@@ -1310,6 +1376,9 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             ts,
             members,
         } => {
+            if is_blocked(&st.store, &from) {
+                return;
+            }
             let _ = members;
             let thread_id = from.clone();
             // pesan sudah dibuat saat offer; sekarang lengkapi path + sha256
@@ -1351,6 +1420,9 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             sdp,
             members,
         } => {
+            if is_blocked(&st.store, &from) {
+                return;
+            }
             let _ = app.emit(
                 "lc://call-incoming",
                 serde_json::json!({
@@ -1360,6 +1432,9 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             );
         }
         Event::CallAccepted { call_id, from, sdp } => {
+            if is_blocked(&st.store, &from) {
+                return;
+            }
             let _ = app.emit(
                 "lc://call-accepted",
                 serde_json::json!({ "callId": call_id, "from": from, "sdp": sdp }),
@@ -1370,6 +1445,9 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             from,
             reason,
         } => {
+            if is_blocked(&st.store, &from) {
+                return;
+            }
             let _ = app.emit(
                 "lc://call-rejected",
                 serde_json::json!({ "callId": call_id, "from": from, "reason": reason }),
@@ -1382,6 +1460,9 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             sdp_mid,
             sdp_mline_index,
         } => {
+            if is_blocked(&st.store, &from) {
+                return;
+            }
             let _ = app.emit(
                 "lc://call-ice",
                 serde_json::json!({
@@ -1395,6 +1476,9 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             from,
             reason,
         } => {
+            if is_blocked(&st.store, &from) {
+                return;
+            }
             let _ = app.emit(
                 "lc://call-ended",
                 serde_json::json!({ "callId": call_id, "from": from, "reason": reason }),
@@ -2069,6 +2153,9 @@ fn main() {
             });
             app.manage(state.clone());
 
+            // Terapkan blokir yang tersimpan sebelum event pertama datang.
+            state.node.set_blocked_list(blocked_ids(&state.store));
+
             // Autostart default: nyalakan sekali saat install pertama atau
             // setelah update (versi berubah). Kalau user mematikan toggle-nya,
             // setelan itu dihormati sampai versi berikutnya. Mode dev/multi-
@@ -2141,6 +2228,8 @@ fn main() {
             clear_my_avatar,
             set_setting,
             peers,
+            blocked_peers,
+            set_blocked,
             send_file,
             send_file_path,
             open_path,

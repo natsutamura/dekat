@@ -83,6 +83,56 @@ async fn dm_terkirim_dan_di_ack() {
 }
 
 #[tokio::test]
+async fn blokir_senyap_tetap_ack_tapi_tidak_emit_text() {
+    let (a, b) = pair().await;
+    let mut ev_b = b.subscribe();
+    let mut ev_a = a.subscribe();
+    b.set_blocked(a.id(), true);
+
+    let msg_id = a.send_text(b.id(), "pesan saat diblokir").unwrap();
+
+    // B (yang memblokir) tidak boleh menerima pesan itu sama sekali.
+    let sampai = timeout(Duration::from_millis(600), async {
+        loop {
+            match ev_b.recv().await {
+                Ok(Event::Text { .. }) => return true,
+                Ok(_) => continue,
+                Err(_) => return false,
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(!sampai, "pesan peer yang diblokir tidak boleh sampai ke UI");
+
+    // Tapi A tetap menerima ACK, jadi UI pengirim tetap menampilkan "Terkirim".
+    let acked = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::Ack { id, .. }) = ev_a.recv().await {
+                return id;
+            }
+        }
+    })
+    .await
+    .expect("pengirim harus tetap menerima ack walau diblokir");
+    assert_eq!(acked, msg_id);
+
+    // Buka blokir → pesan berikutnya normal lagi.
+    b.set_blocked(a.id(), false);
+    let _ = a.send_text(b.id(), "setelah buka").unwrap();
+    let body = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::Text { body, .. }) = ev_b.recv().await {
+                return body;
+            }
+        }
+    })
+    .await
+    .expect("setelah unblock pesan harus sampai");
+    assert_eq!(body, "setelah buka");
+}
+
+#[tokio::test]
 async fn pesan_grup_sampai_ke_anggota() {
     let (a, b) = pair().await;
     let members = vec![a.id().to_string(), b.id().to_string()];

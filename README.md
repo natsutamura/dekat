@@ -15,6 +15,16 @@ pairing QR, autostart, update langsung dari GitHub, installer Windows/Linux.
 
 Yang belum: video call, code signing (butuh sertifikat), Android.
 
+## Baru di v0.3.7
+
+- **Blokir kontak** — klik kanan chat DM → **Blokir kontak** (atau menu ⋯ di header).
+  Pesan dari kontak yang diblokir tetap dikirim dan tetap di-ACK, jadi pengirim masih
+  melihat **“Terkirim”**, tetapi pesannya tidak disimpan/ditampilkan di perangkat yang
+  memblokir. Typing, read receipt, panggilan, dan file dari kontak itu juga ditahan.
+  Buka blokir lewat **Pengaturan → Kontak diblokir**.
+- **Kontak diblokir disembunyikan** dari daftar “Di jaringan ini” dan dialog chat/grup baru.
+  Saat membuka DM yang diblokir, kolom chat dikunci sampai blokirnya dibuka.
+
 ## Baru di v0.3.6
 
 - **Update in-app benar-benar berfungsi** — field `download_url`/`asset_name` sekarang
@@ -89,6 +99,7 @@ Kalau jaringan memblok multicast, tambahkan seed manual: `--seed 10.10.1.28:4123
 | Riwayat lokal | ✅ SQLite, persisten antar restart |
 | Clear chat | ✅ klik kanan thread → hapus semua pesan |
 | Hapus percakapan | ✅ klik kanan thread → hapus thread dari perangkat ini (peer tetap di jaringan) |
+| Blokir kontak | ✅ senyap: pengirim tetap melihat “Terkirim”, pesan/file/panggilan dari kontak diblokir tidak masuk; unblock di Pengaturan |
 | Mark read / unread | ✅ badge unread + tanda manual |
 | Typing indicator | ✅ (DM) |
 | Progress transfer file | ✅ |

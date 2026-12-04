@@ -8,6 +8,7 @@ const S = {
   me: null,
   threads: [],
   peers: [],
+  blocked: [],
   messages: new Map(),
   active: null,
   settings: { theme: "light", accent: "#0b84ff", bubble_in: "", bubble_out: "", radius: 18, scale: 1 },
@@ -152,6 +153,11 @@ function mergePeers(incoming) {
   });
 }
 
+/** Peer ini diblokir di perangkat ini? */
+function isBlocked(id) {
+  return (S.blocked || []).includes(id);
+}
+
 function statusDot(status, online = true) {
   const d = h("span", "dot " + (online ? status || "online" : "offline"));
   return d;
@@ -246,6 +252,7 @@ function renderThreads() {
     const li = h("li", "thread" + (t.id === S.active ? " active" : "") + (threadUnread(t) ? " has-unread" : ""));
     li.dataset.id = t.id;
     const name = threadName(t);
+    const locked = t.kind === "dm" && isBlocked(t.id);
     const av = avatarEl(name, "", t.kind === "group", threadPhoto(t));
     const p = S.peers.find((x) => x.id === t.id);
     const dot = t.kind === "dm" && p ? statusDot(p.status, p.online) : null;
@@ -253,7 +260,7 @@ function renderThreads() {
 
     const main = h("div", "tmain");
     const row = h("div", "trow");
-    row.appendChild(h("span", "tname", name));
+    row.appendChild(h("span", "tname", name + (locked ? " 🔒" : "")));
     const unread = threadUnread(t);
     if (unread) {
       const b = h("span", "unread" + (t.unread > 0 ? "" : " dot-only"), t.unread > 0 ? String(t.unread) : "");
@@ -274,9 +281,10 @@ function renderPeers() {
   ul.innerHTML = "";
   const known = new Set(S.threads.map((t) => t.id));
   const q = S.filter.toLowerCase();
-  const list = S.peers.filter((p) => !known.has(p.id) && (!q || p.name.toLowerCase().includes(q)));
+  const visible = S.peers.filter((p) => !isBlocked(p.id));
+  const list = visible.filter((p) => !known.has(p.id) && (!q || p.name.toLowerCase().includes(q)));
   if (!list.length) {
-    ul.appendChild(h("li", "list-empty", S.peers.length ? "Semua peer sudah ada di percakapan" : "Mencari peer di jaringan…"));
+    ul.appendChild(h("li", "list-empty", visible.length ? "Semua peer sudah ada di percakapan" : "Mencari peer di jaringan…"));
     return;
   }
   for (const p of list) {
@@ -293,6 +301,24 @@ function renderPeers() {
       const t = await invoke("open_dm", { peerId: p.id });
       await refreshThreads();
       openThread(t.id);
+    };
+    li.oncontextmenu = (e) => {
+      e.preventDefault();
+      showMenu(e.clientX, e.clientY, [
+        {
+          label: "Blokir kontak",
+          danger: true,
+          run: async () => {
+            try {
+              S.blocked = await invoke("set_blocked", { peerId: p.id, blocked: true });
+              await refreshThreads();
+              toast("Kontak diblokir", p.name);
+            } catch (err) {
+              toast("Gagal", String(err));
+            }
+          },
+        },
+      ]);
     };
     ul.appendChild(li);
   }
@@ -345,6 +371,10 @@ function renderHeader() {
   } else if (t.kind === "broadcast") {
     st.textContent = "Semua peer di jaringan";
   } else {
+    if (isBlocked(t.id)) {
+      st.textContent = "Diblokir";
+      return;
+    }
     const p = S.peers.find((x) => x.id === t.id);
     st.innerHTML = "";
     if (p) {
@@ -541,10 +571,22 @@ async function refreshThreads() {
   const b = await invoke("bootstrap");
   S.threads = b.threads;
   S.peers = mergePeers(b.peers);
+  S.blocked = b.blocked || [];
   S.me = b.me;
   renderThreads();
   renderPeers();
   renderHeader();
+  const active = S.threads.find((x) => x.id === S.active);
+  if (active) {
+    const blocked = active.kind === "dm" && isBlocked(active.id);
+    $("input").disabled = blocked;
+    $("btn-send").disabled = blocked;
+    $("btn-attach").disabled = blocked;
+    $("input").placeholder = blocked
+      ? "Kontak diblokir — buka blokir untuk chat"
+      : `Pesan ke ${threadName(active)}`;
+    updateSendState();
+  }
 }
 
 async function openThread(id) {
@@ -562,16 +604,32 @@ async function openThread(id) {
   renderHeader();
   renderMessages();
   $("input").value = S.drafts.get(id) || "";
+  const blocked = !!(t && t.kind === "dm" && isBlocked(t.id));
+  if (blocked) {
+    $("input").value = "";
+    $("input").disabled = true;
+    $("btn-send").disabled = true;
+    $("btn-attach").disabled = true;
+  } else {
+    $("input").disabled = false;
+    $("btn-send").disabled = false;
+    $("btn-attach").disabled = false;
+  }
   autosize();
   updateSendState();
-  $("input").placeholder = t ? `Pesan ke ${threadName(t)}` : "iMessage";
-  $("input").focus();
+  $("input").placeholder = blocked
+    ? "Kontak diblokir — buka blokir untuk chat"
+    : (t ? `Pesan ke ${threadName(t)}` : "iMessage");
+  if (!blocked) $("input").focus();
 }
 
 async function sendMessage() {
   const input = $("input");
   const body = input.value.trim();
   if (!body || !S.active) return;
+  if (isBlocked(S.active)) {
+    return toast("Kontak diblokir", "Buka blokir dulu untuk mengirim pesan");
+  }
   input.value = "";
   S.drafts.delete(S.active);
   autosize();
@@ -585,7 +643,8 @@ async function sendMessage() {
 }
 
 function updateSendState() {
-  $("btn-send").classList.toggle("ready", !!$("input").value.trim());
+  const i = $("input");
+  $("btn-send").classList.toggle("ready", !i.disabled && !!i.value.trim());
 }
 function autosize() {
   const i = $("input");
@@ -701,6 +760,18 @@ async function deleteConversationFlow(t) {
   }
 }
 
+async function toggleBlock(t) {
+  const block = !isBlocked(t.id);
+  try {
+    S.blocked = await invoke("set_blocked", { peerId: t.id, blocked: block });
+    await refreshThreads();
+    if (S.active === t.id) openThread(t.id);
+    toast(block ? "Kontak diblokir" : "Blokir dibuka", t.name);
+  } catch (err) {
+    toast("Gagal", String(err));
+  }
+}
+
 function showThreadMenu(e, t) {
   const unread = threadUnread(t);
   showMenu(e.clientX, e.clientY, [
@@ -713,7 +784,14 @@ function showThreadMenu(e, t) {
     },
     ...(t.kind === "group"
       ? [{ label: "Edit grup…", run: () => editGroupModal(t) }]
-      : [{ label: "Hapus percakapan…", danger: true, run: () => deleteConversationFlow(t) }]),
+      : [
+          {
+            label: isBlocked(t.id) ? "Buka blokir" : "Blokir kontak",
+            danger: !isBlocked(t.id),
+            run: () => toggleBlock(t),
+          },
+          { label: "Hapus percakapan…", danger: true, run: () => deleteConversationFlow(t) },
+        ]),
     { label: "Bersihkan chat…", danger: true, run: () => clearChatFlow(t) },
   ]);
 }
@@ -848,6 +926,9 @@ function settingsModal() {
     <div class="row-line"><span>Pairing</span>
       <button class="btn sm" id="pf-pair">Tambah peer lewat QR…</button>
     </div>
+    <div class="row-line"><span>Kontak diblokir</span>
+      <button class="btn sm" id="pf-blocked">Kelola (${(S.blocked || []).length})…</button>
+    </div>
     <div class="actions">
       <button class="btn" id="st-reset">Reset</button>
       <button class="btn primary" id="st-done">Selesai</button>
@@ -908,6 +989,7 @@ function settingsModal() {
   };
 
   $("pf-pair").onclick = pairingModal;
+  $("pf-blocked").onclick = blockedModal;
 
   // Lokasi penyimpanan: user perlu tahu file-nya ada di mana.
   invoke("storage_info")
@@ -1031,13 +1113,43 @@ function settingsModal() {
   $("st-done").onclick = closeModal;
 }
 
+function blockedModal() {
+  const ids = S.blocked || [];
+  const rows = ids.map((id) => {
+    const p = S.peers.find((x) => x.id === id);
+    const name = p ? p.name : String(id).slice(0, 10);
+    return `<div class="row-line"><span>${escapeAttr(name)}</span>
+      <button class="btn sm" data-unblock="${escapeAttr(id)}">Buka blokir</button></div>`;
+  }).join("");
+  openModal(`
+    <div class="modal-head"><button class="modal-x" id="bl-x" title="Tutup">✕</button></div>
+    <h3>Kontak diblokir</h3>
+    ${ids.length ? rows : '<div class="hint">Tidak ada kontak yang diblokir.</div>'}
+    <div class="hint">Pesan dari kontak yang diblokir tetap terkirim dari sisi mereka, tapi tidak masuk ke perangkat ini.</div>
+    <div class="actions"><button class="btn primary" id="bl-done">Tutup</button></div>`);
+  $("bl-x").onclick = closeModal;
+  $("bl-done").onclick = closeModal;
+  document.querySelectorAll("[data-unblock]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        S.blocked = await invoke("set_blocked", { peerId: b.dataset.unblock, blocked: false });
+        await refreshThreads();
+        blockedModal();
+        toast("Blokir dibuka", "");
+      } catch (err) {
+        toast("Gagal", String(err));
+      }
+    };
+  });
+}
+
 /* ---------------- modal: chat / grup baru ---------------- */
 function newChatModal() {
   // Semua peer ditampilkan, termasuk yang sudah punya chat. Menyembunyikan
   // mereka membuat grup tidak bisa dibuat setelah DM-nya pernah dibuka —
   // membuka chat kosong pun sudah cukup untuk "menghilangkan" peer dari daftar.
   const dmWith = new Set(S.threads.filter((t) => t.kind === "dm").map((t) => t.id));
-  const avail = S.peers.slice().sort((a, b) => {
+  const avail = S.peers.filter((p) => !isBlocked(p.id)).sort((a, b) => {
     if (a.online !== b.online) return a.online ? -1 : 1;
     return a.name.localeCompare(b.name);
   });
@@ -1371,6 +1483,7 @@ async function boot() {
   S.me = b.me;
   S.threads = b.threads;
   S.peers = b.peers;
+  S.blocked = b.blocked || [];
   S.settings = Object.assign(S.settings, b.settings || {});
   applySettings();
   renderAll();
@@ -1388,6 +1501,7 @@ async function boot() {
   $("btn-settings").onclick = settingsModal;
   $("btn-attach").onclick = async () => {
     if (!S.active) return toast("Pilih chat dulu", "Lampiran butuh percakapan aktif");
+    if (isBlocked(S.active)) return toast("Kontak diblokir", "Buka blokir dulu untuk mengirim file");
     try {
       const r = await invoke("send_file", { threadId: S.active });
       if (r === "dibatalkan") return;
@@ -1400,8 +1514,11 @@ async function boot() {
     if (!t) return toast("Pilih chat dulu", "Panggilan butuh percakapan aktif");
 
     // Peserta = anggota thread yang sedang online.
+    if (t.kind === "dm" && isBlocked(t.id)) {
+      return toast("Kontak diblokir", "Buka blokir dulu untuk menelepon");
+    }
     const ids = t.kind === "dm" ? [t.id] : t.members && t.members.length ? t.members : [t.id];
-    const online = ids.filter((id) => S.peers.some((p) => p.id === id && p.online));
+    const online = ids.filter((id) => !isBlocked(id) && S.peers.some((p) => p.id === id && p.online));
     if (!online.length) return toast("Tidak ada yang online", "Peer harus online untuk dipanggil");
 
     window.DekatCall.startCall(online, t.name);
@@ -1416,7 +1533,10 @@ async function boot() {
       { label: "Info percakapan", run: () => threadInfoModal(t) },
       ...(t.kind === "group"
         ? [{ label: "Edit grup…", run: () => editGroupModal(t) }]
-        : [{ label: "Hapus percakapan…", danger: true, run: () => deleteConversationFlow(t) }]),
+        : [
+            { label: isBlocked(t.id) ? "Buka blokir" : "Blokir kontak", danger: !isBlocked(t.id), run: () => toggleBlock(t) },
+            { label: "Hapus percakapan…", danger: true, run: () => deleteConversationFlow(t) },
+          ]),
       { label: "Bersihkan chat…", danger: true, run: () => clearChatFlow(t) },
     ]);
   };

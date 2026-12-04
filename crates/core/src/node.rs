@@ -231,6 +231,9 @@ struct Inner {
     tls: Tls,
     identity: Identity,
     allow_plaintext: bool,
+    /// Peer yang diblokir user ini. Pesan teks tetap di-ACK (pengirim melihat
+    /// "Terkirim") tetapi tidak diteruskan ke UI; file ditolak.
+    blocked: Mutex<HashSet<String>>,
 }
 
 impl MyProfile {
@@ -314,6 +317,7 @@ impl Node {
             tls,
             identity,
             allow_plaintext: cfg.allow_plaintext,
+            blocked: Mutex::new(HashSet::new()),
         }));
 
         node.clone().spawn_acceptor(listener);
@@ -327,6 +331,26 @@ impl Node {
 
     pub fn id(&self) -> &str {
         &self.0.id
+    }
+
+    /// Blokir / buka blokir satu peer di node ini (in-memory, sumber
+    /// kebenarannya tetap setelan UI di pemanggil).
+    pub fn set_blocked(&self, id: &str, blocked: bool) {
+        let mut set = self.0.blocked.lock().unwrap();
+        if blocked {
+            set.insert(id.to_string());
+        } else {
+            set.remove(id);
+        }
+    }
+
+    /// Pasang daftar blokir sekaligus, dipakai saat aplikasi start.
+    pub fn set_blocked_list(&self, ids: Vec<String>) {
+        *self.0.blocked.lock().unwrap() = ids.into_iter().collect();
+    }
+
+    pub fn is_blocked(&self, id: &str) -> bool {
+        self.0.blocked.lock().unwrap().contains(id)
     }
 
     pub fn name(&self) -> String {
@@ -1368,6 +1392,15 @@ impl Node {
                     let _ = (id, from, from_name, ts, body, members, room_name, room_creator);
                     return Ok(());
                 }
+                // Blokir senyap: ACK tetap dikirim supaya pengirim melihat
+                // "Terkirim", tapi pesan tidak pernah sampai ke UI.
+                if self.is_blocked(&from) {
+                    let ack = Frame::Ack { id, ts: now_ms() };
+                    if let Some(tx) = self.0.conns.lock().unwrap().get(&from).cloned() {
+                        let _ = tx.try_send(ack);
+                    }
+                    return Ok(());
+                }
                 if from != self.0.id {
                     if let Some(p) = self.0.peers.lock().unwrap().get_mut(&from) {
                         p.last_seen = now_ms();
@@ -1419,16 +1452,26 @@ impl Node {
                 self.emit(Event::GroupDeleted { room_id, from })
             }
             Frame::Ack { id, ts } => self.emit(Event::Ack { id, ts }),
-            Frame::Typing { from, to, on } => self.emit(Event::Typing { from, to, on }),
+            Frame::Typing { from, to, on } => {
+                if self.is_blocked(&from) {
+                    return Ok(());
+                }
+                self.emit(Event::Typing { from, to, on })
+            }
             Frame::Read {
                 from,
                 to,
                 up_to_ts,
-            } => self.emit(Event::Read {
-                from,
-                to,
-                up_to_ts,
-            }),
+            } => {
+                if self.is_blocked(&from) {
+                    return Ok(());
+                }
+                self.emit(Event::Read {
+                    from,
+                    to,
+                    up_to_ts,
+                })
+            }
             Frame::FileOffer {
                 id,
                 from,
@@ -1441,6 +1484,21 @@ impl Node {
                 ts,
                 members,
             } => {
+                // Jangan terima file dari peer yang diblokir sama sekali.
+                if self.is_blocked(&from) {
+                    let sender = self.0.conns.lock().unwrap().get(&from).cloned();
+                    if let Some(tx) = sender {
+                        let _ = tx
+                            .send(Frame::FileAccept {
+                                id: id.clone(),
+                                accept: false,
+                                reason: "penerima menolak file".into(),
+                                have: 0,
+                            })
+                            .await;
+                    }
+                    return Ok(());
+                }
                 // Terima otomatis: file dari peer yang terhubung, ukuran wajar.
                 // Penolakan manual bisa ditambahkan nanti lewat command UI.
                 let res = self.0.transfers.begin_inbound_ctx(
@@ -1581,6 +1639,9 @@ impl Node {
                 members,
                 ..
             } => {
+                if self.is_blocked(&from) {
+                    return Ok(());
+                }
                 self.emit(Event::CallIncoming {
                     call_id,
                     from,
@@ -1596,6 +1657,9 @@ impl Node {
                 sdp,
                 reason,
             } => {
+                if self.is_blocked(&from) {
+                    return Ok(());
+                }
                 if accept {
                     self.emit(Event::CallAccepted {
                         call_id,
@@ -1617,6 +1681,9 @@ impl Node {
                 sdp_mid,
                 sdp_mline_index,
             } => {
+                if self.is_blocked(&from) {
+                    return Ok(());
+                }
                 self.emit(Event::CallIce {
                     call_id,
                     from,
@@ -1630,6 +1697,9 @@ impl Node {
                 from,
                 reason,
             } => {
+                if self.is_blocked(&from) {
+                    return Ok(());
+                }
                 self.emit(Event::CallEnded {
                     call_id,
                     from,
