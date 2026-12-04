@@ -1285,6 +1285,11 @@ async function wireEvents() {
     toast("Grup dihapus", "Pembuat grup menghapus grup ini.");
   });
 
+  // Klik "Buka" di popup notifikasi → buka thread yang dimaksud.
+  await listen("lc://open-thread", ({ payload }) => {
+    if (payload && payload.threadId) openThread(payload.threadId);
+  });
+
   await listen("lc://file-sent", ({ payload }) => {
     const arr = S.messages.get(payload.threadId) || [];
     if (!arr.some((m) => m.id === payload.message.id)) arr.push(payload.message);

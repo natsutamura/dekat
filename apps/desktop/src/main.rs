@@ -18,6 +18,9 @@ struct App {
     /// thread yang sedang dibuka di UI (buat nentuin unread)
     active: Mutex<Option<String>>,
     data_dir: std::path::PathBuf,
+    /// Generasi popup notifikasi, supaya timer auto-hide lama tidak menutup
+    /// popup yang lebih baru.
+    popup_gen: Mutex<u64>,
 }
 
 type AppState = Arc<App>;
@@ -1103,11 +1106,36 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
                 let _ = st.store.bump_unread(&thread_id);
             }
             let thread = st.store.thread(&thread_id).ok().flatten();
-            let notify = !mine && !active;
-            if notify {
+            // Notifikasi native hanya saat jendela tidak fokus/visible/minimized:
+            // Windows menekan banner untuk aplikasi foreground. In-app toast tetap
+            // mengikuti thread yang sedang dibuka.
+            let win = app.get_webview_window("main");
+            let focused = win.as_ref().and_then(|w| w.is_focused().ok()).unwrap_or(false);
+            let visible = win.as_ref().and_then(|w| w.is_visible().ok()).unwrap_or(true);
+            let minimized = win.as_ref().and_then(|w| w.is_minimized().ok()).unwrap_or(false);
+            let in_foreground = focused && visible && !minimized;
+            let notify_inapp = !mine && !active;
+            let notify_native = !mine && !in_foreground;
+            if notify_native {
                 // Notifikasi native + kedipkan taskbar. Ini yang bikin user tahu
                 // ada pesan walau app sedang di belakang.
                 notify_incoming(&app, &msg, &thread_id);
+
+                // Popup sendiri: tetap muncul walau Focus Assist Windows
+                // menekan banner toast. Klik "Buka" membuka thread-nya.
+                let popup_title = match &thread {
+                    Some(t) if t.kind == "group" => format!("{} · {}", msg.from_name, t.name),
+                    _ => msg.from_name.clone(),
+                };
+                let popup_body = if msg.body.trim().is_empty() {
+                    msg.attachment
+                        .as_ref()
+                        .map(|a| format!("📎 {}", a.name))
+                        .unwrap_or_else(|| "(kosong)".to_string())
+                } else {
+                    msg.body.chars().take(120).collect::<String>()
+                };
+                show_notification_popup(&app, &st, &thread_id, &popup_title, &popup_body);
             }
             let _ = app.emit(
                 "lc://msg",
@@ -1115,7 +1143,8 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
                     "threadId": thread_id,
                     "message": msg,
                     "thread": thread,
-                    "notify": notify,
+                    "notify": notify_inapp,
+                    "native": notify_native,
                 }),
             );
         }
@@ -1486,8 +1515,151 @@ fn show_main(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
+        #[cfg(windows)]
+        {
+            #[link(name = "user32")]
+            extern "system" {
+                fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+                fn SetForegroundWindow(hwnd: isize) -> i32;
+            }
+            if let Ok(hwnd) = w.hwnd() {
+                // SAFETY: hwnd berasal dari window Tauri yang masih hidup.
+                unsafe {
+                    ShowWindow(hwnd.0 as isize, 9); // SW_RESTORE
+                    SetForegroundWindow(hwnd.0 as isize);
+                }
+            }
+        }
         let _ = w.set_focus();
     }
+}
+
+/// Tampilkan jendela tanpa merebut fokus keyboard.
+#[cfg(windows)]
+fn show_window_no_activate(w: &tauri::WebviewWindow) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+        fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    }
+    if let Ok(hwnd) = w.hwnd() {
+        let h = hwnd.0 as isize;
+        const SW_SHOWNOACTIVATE: i32 = 4;
+        const HWND_TOPMOST: isize = -1;
+        const SWP_NOSIZE: u32 = 0x0001;
+        const SWP_NOMOVE: u32 = 0x0002;
+        const SWP_NOACTIVATE: u32 = 0x0010;
+        const SWP_SHOWWINDOW: u32 = 0x0040;
+        // SAFETY: hwnd berasal dari window Tauri yang masih hidup.
+        unsafe {
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+            SetWindowPos(
+                h,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn show_window_no_activate(w: &tauri::WebviewWindow) {
+    let _ = w.show();
+}
+
+/// Sembunyikan window. `w.hide()` saja tidak cukup untuk popup: kita
+/// menampilkannya lewat Win32 `SW_SHOWNOACTIVATE`, sehingga state internal
+/// Tauri masih menganggapnya hidden dan `hide()` jadi no-op. Panggil
+/// `ShowWindow(SW_HIDE)` langsung sebagai fallback.
+fn hide_window(w: &tauri::WebviewWindow) {
+    let _ = w.hide();
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+        }
+        if let Ok(hwnd) = w.hwnd() {
+            // SAFETY: hwnd berasal dari window Tauri yang masih hidup.
+            unsafe {
+                ShowWindow(hwnd.0 as isize, 0); // SW_HIDE
+            }
+        }
+    }
+}
+
+/// Tampilkan popup notifikasi kecil di kanan bawah, 6 detik, tanpa fokus.
+fn show_notification_popup(
+    app: &tauri::AppHandle,
+    st: &AppState,
+    thread_id: &str,
+    title: &str,
+    body: &str,
+) {
+    let Some(w) = app.get_webview_window("popup") else {
+        return;
+    };
+    let gen = {
+        let mut g = st.popup_gen.lock().unwrap();
+        *g += 1;
+        *g
+    };
+    if let Ok(Some(m)) = app.primary_monitor() {
+        let size = m.size();
+        let pos = m.position();
+        let scale = m.scale_factor();
+        let ww = (360.0 * scale).round() as i32;
+        let wh = (104.0 * scale).round() as i32;
+        let margin = (16.0 * scale).round() as i32;
+        let taskbar = (56.0 * scale).round() as i32;
+        let x = pos.x + size.width as i32 - ww - margin;
+        let y = pos.y + size.height as i32 - wh - margin - taskbar;
+        let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+    let payload = serde_json::json!({
+        "threadId": thread_id,
+        "title": title,
+        "body": body,
+    });
+    let _ = w.eval(&format!("window.__showPopup && window.__showPopup({payload});"));
+    show_window_no_activate(&w);
+    let _ = w.set_always_on_top(true);
+
+    let app2 = app.clone();
+    let st2 = st.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        if *st2.popup_gen.lock().unwrap() == gen {
+            if let Some(w) = app2.get_webview_window("popup") {
+                hide_window(&w);
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn hide_popup(app: tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("popup") {
+        hide_window(&w);
+    }
+}
+
+#[tauri::command]
+#[allow(non_snake_case)]
+fn open_thread_from_popup(app: tauri::AppHandle, threadId: String) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("popup") {
+        hide_window(&w);
+    }
+    show_main(&app);
+    app.emit(
+        "lc://open-thread",
+        serde_json::json!({ "threadId": threadId }),
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Autostart: jalankan Dekat otomatis saat user login.
@@ -1884,8 +2056,31 @@ fn main() {
                 store: Arc::new(store),
                 active: Mutex::new(None),
                 data_dir: dir.clone(),
+                popup_gen: Mutex::new(0),
             });
             app.manage(state.clone());
+
+            // Jendela popup notifikasi: kecil, always-on-top, tanpa fokus.
+            // Dibuat sekali (hidden) supaya sudah ter-load saat pesan pertama
+            // datang. Ini yang tetap terlihat walau Focus Assist Windows
+            // menekan banner toast.
+            let popup = tauri::WebviewWindowBuilder::new(
+                app,
+                "popup",
+                tauri::WebviewUrl::App("popup.html".into()),
+            )
+            .title("Dekat")
+            .inner_size(360.0, 104.0)
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .focused(false)
+            .visible(false)
+            .build();
+            if let Err(e) = popup {
+                eprintln!("[dekat] popup notifikasi gagal dibuat (app tetap jalan): {e}");
+            }
 
             let handle = app.handle().clone();
             let st = state.clone();
@@ -1937,7 +2132,9 @@ fn main() {
             set_autostart,
             app_version,
             check_update,
-            install_update
+            install_update,
+            hide_popup,
+            open_thread_from_popup
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {

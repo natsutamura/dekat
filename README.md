@@ -79,6 +79,7 @@ Kalau jaringan memblok multicast, tambahkan seed manual: `--seed 10.10.1.28:4123
 | Draft per chat | ✅ ketikan belum terkirim tidak pindah saat ganti percakapan |
 | Emoji picker | ✅ |
 | Notifikasi in-app (toast) | ✅ |
+| Popup pesan baru | ✅ jendela kecil always-on-top saat app di belakang; klik Buka untuk membuka chat |
 | Tray icon | ✅ tombol close menyembunyikan ke tray; klik tray / menu Buka memulihkan jendela |
 | Autostart | ✅ toggle "Jalankan saat login" di Pengaturan |
 | Update in-app | ✅ cek versi + unduh & pasang installer dari GitHub Releases |
@@ -133,6 +134,10 @@ sampai dua hal itu selesai.
   saat tidak fokus (xfwm4 `inactive_opacity`), bukan bug app.
 - **Update**: cek versi butuh internet ke GitHub. Di Windows installer dijalankan otomatis;
   di Linux berkas AppImage diunduh dan dibuka. Chat tetap 100% LAN tanpa internet.
+- **Notifikasi Windows**: kalau toast hanya muncul di Action Center tanpa banner, matikan
+  **Focus Assist** (Settings → System → Focus assist → Off) atau klik ikon Focus di tray.
+  Selain toast native, Dekat menampilkan **popup kecil sendiri** saat ada pesan baru dan
+  jendela utama tidak fokus/visible, jadi pesan tetap kelihatan walau Focus Assist aktif.
 - **Android**: belum dibangun; wajib `MulticastLock` + izin `NEARBY_WIFI_DEVICES` untuk discovery.
 - **WiFi kampus/kantor**: AP/client isolation memblok P2P sepenuhnya — tidak bisa diakali dari app.
 
