@@ -15,6 +15,21 @@ pairing QR, autostart, update langsung dari GitHub, installer Windows/Linux.
 
 Yang belum: video call, code signing (butuh sertifikat), Android.
 
+## Baru di v0.3.5
+
+- **Popup pesan baru** — jendela kecil always-on-top saat app di belakang; klik di mana saja
+  untuk membuka percakapan. Tetap tampil walau Focus Assist menekan toast Windows.
+- **Notifikasi lebih andal** — notifikasi native dikirim saat jendela tidak fokus/minimized,
+  tidak lagi bergantung pada chat yang sedang aktif.
+- **Avatar profil diperbaiki** — avatar dari handshake tidak hilang lagi, dan menghapus foto
+  ikut terhapus di peer lain.
+- **Keamanan** — `from`/`id` setiap frame wajib cocok dengan identitas peer TLS, jadi tidak
+  bisa memunculkan kontak atau pesan atas nama orang lain.
+- **Hapus percakapan** — klik kanan thread → hapus dari perangkat ini.
+- **Pairing manual** tidak menggantung, dan peer dengan koneksi TCP aktif tidak ditandai
+  offline saat multicast diblok.
+- **Pengaturan** punya tombol tutup ✕; **autostart** otomatis aktif saat install/update.
+
 ## Baru di v0.3.4
 
 - **Update dari dalam aplikasi** — Pengaturan → **Cek update**. Versi baru diunduh dari
