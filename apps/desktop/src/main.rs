@@ -1774,82 +1774,65 @@ fn app_version(app: tauri::AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
-/// Tanya GitHub rilis terbaru. Tidak menulis apa pun ke disk.
+/// Tanya rilis terbaru **tanpa GitHub API**.
 ///
-/// HTTP-nya blocking, jadi dijalankan di blocking pool supaya UI tetap responsif.
+/// `github.com/.../releases/latest` di-redirect ke `/releases/tag/<versi>`.
+/// Kita ambil tag dari URL akhir lalu susun URL aset installer. Halaman biasa
+/// tidak terkena limit API 60 request/jam, jadi tidak muncul error 403.
 #[tauri::command]
 async fn check_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
-    const API: &str = "https://api.github.com/repos/natsutamura/dekat/releases/latest";
     let current = app.package_info().version.to_string();
-    let (latest, page_url, notes, download_url, asset_name) =
-        tauri::async_runtime::spawn_blocking(move || -> Result<(String, String, String, Option<String>, Option<String>), String> {
-            let resp = ureq::get(API)
-                .set("User-Agent", "Dekat-Updater")
-                .set("Accept", "application/vnd.github+json")
-                .call()
-                .map_err(|e| format!("gagal menghubungi GitHub: {e}"))?;
-            let v: serde_json::Value = resp
-                .into_json()
-                .map_err(|e| format!("respons GitHub tidak valid: {e}"))?;
-            let latest = v
-                .get("tag_name")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string();
-            if latest.is_empty() {
-                return Err("rilis terbaru tidak punya tag versi".into());
-            }
-            let page_url = v
-                .get("html_url")
-                .and_then(|x| x.as_str())
-                .unwrap_or("https://github.com/natsutamura/dekat/releases")
-                .to_string();
-            let notes = v
-                .get("body")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .chars()
-                .take(1200)
-                .collect::<String>();
-
-            // Prioritas: installer NSIS (bisa /S), lalu MSI, terakhir AppImage.
-            let mut download_url = None;
-            let mut asset_name = None;
-            if let Some(assets) = v.get("assets").and_then(|a| a.as_array()) {
-                for want in ["setup.exe", ".msi", ".appimage"] {
-                    if let Some(a) = assets.iter().find(|a| {
-                        a.get("name")
-                            .and_then(|n| n.as_str())
-                            .map(|n| n.to_lowercase().ends_with(want))
-                            .unwrap_or(false)
-                    }) {
-                        download_url = a
-                            .get("browser_download_url")
-                            .and_then(|x| x.as_str())
-                            .map(|s| s.to_string());
-                        asset_name =
-                            a.get("name").and_then(|x| x.as_str()).map(|s| s.to_string());
-                        if download_url.is_some() {
-                            break;
-                        }
-                    }
-                }
-            }
-            Ok((latest, page_url, notes, download_url, asset_name))
+    tauri::async_runtime::spawn_blocking(move || -> Result<UpdateInfo, String> {
+        let resp = ureq::get("https://github.com/natsutamura/dekat/releases/latest")
+            .set("User-Agent", "Dekat-Updater")
+            .call()
+            .map_err(|e| match e {
+                ureq::Error::Status(code @ (403 | 429), _) => format!(
+                    "GitHub membatasi permintaan (HTTP {code}). Coba lagi beberapa menit lagi."
+                ),
+                other => format!("gagal menghubungi GitHub: {other}"),
+            })?;
+        let page_url = resp.get_url().to_string();
+        let latest = page_url
+            .split("/tag/")
+            .nth(1)
+            .unwrap_or("")
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .trim_matches('/')
+            .to_string();
+        if latest.is_empty() {
+            return Err("tidak menemukan tag rilis terbaru di halaman GitHub".into());
+        }
+        let (asset_name, download_url) = if cfg!(windows) {
+            (
+                "Dekat-setup.exe".to_string(),
+                format!(
+                    "https://github.com/natsutamura/dekat/releases/download/{latest}/Dekat-setup.exe"
+                ),
+            )
+        } else {
+            (
+                "Dekat-x86_64.AppImage".to_string(),
+                format!(
+                    "https://github.com/natsutamura/dekat/releases/download/{latest}/Dekat-x86_64.AppImage"
+                ),
+            )
+        };
+        let available = version_tuple(&latest) > version_tuple(&current);
+        Ok(UpdateInfo {
+            current,
+            latest,
+            available,
+            notes: String::new(),
+            page_url,
+            download_url: if available { Some(download_url) } else { None },
+            asset_name: if available { Some(asset_name) } else { None },
         })
-        .await
-        .map_err(|e| e.to_string())??;
-
-    let available = version_tuple(&latest) > version_tuple(&current);
-    Ok(UpdateInfo {
-        current,
-        latest,
-        available,
-        notes,
-        page_url,
-        download_url,
-        asset_name,
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Unduh installer rilis terbaru lalu jalankan. Windows: installer NSIS/MSI
