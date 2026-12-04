@@ -1058,9 +1058,9 @@ impl Node {
         if let Some(p) = peers.get_mut(id) {
             p.name = name.to_string();
             p.fp = format!("{}#{}", name, &id[..4.min(id.len())]);
-            if avatar.is_some() {
-                p.avatar = avatar;
-            }
+            // Frame Profile adalah sumber kebenaran: avatar kosong berarti
+            // user memang menghapus fotonya, bukan "jangan diubah".
+            p.avatar = avatar;
         }
     }
 
@@ -1213,6 +1213,10 @@ impl Node {
         };
 
         // 3. Tukar profil (nama + avatar) supaya peer langsung punya data terbaru.
+        // Simpan juga di sini: peer baru belum tentu sudah ada di tabel `peers`
+        // (mis. koneksi manual sebelum announce), jadi apply_peer_profile bisa
+        // no-op dan avatar akan hilang saat Peer dibuat.
+        let mut handshake_profile: Option<(String, Option<String>)> = None;
         {
             let (my_name, my_avatar) = {
                 let p = self.0.profile.lock().unwrap();
@@ -1234,6 +1238,7 @@ impl Node {
                 if !name.trim().is_empty() {
                     let av = if avatar.is_empty() { None } else { Some(avatar) };
                     self.apply_peer_profile(&pid, &name, av.clone());
+                    handshake_profile = Some((name.clone(), av.clone()));
                     self.emit(Event::PeerProfile { id: pid.clone(), name, avatar: av });
                 }
             }
@@ -1260,18 +1265,26 @@ impl Node {
             }
         });
 
+        let (peer_name, peer_fp, peer_avatar) = match &handshake_profile {
+            Some((n, a)) => (
+                n.clone(),
+                format!("{}#{}", n, &pid[..4.min(pid.len())]),
+                a.clone(),
+            ),
+            None => (pname, pfp, None),
+        };
         let peer = Peer {
             id: pid.clone(),
-            name: pname,
-            fp: pfp,
+            name: peer_name,
+            fp: peer_fp,
             os: if pos.is_empty() { "?".to_string() } else { pos },
             addr: SocketAddr::new(addr.ip(), pport),
             last_seen: now_ms(),
             status: pstatus,
             online: true,
             verified,
-            // Diisi dari frame Profile yang ditukar setelah Auth.
-            avatar: None,
+            // Avatar dari frame Profile yang ditukar setelah Auth.
+            avatar: peer_avatar,
         };
         let (is_new, status_changed) = self.upsert_peer(peer.clone());
         if is_new {

@@ -135,9 +135,10 @@ function threadPhoto(t) {
 }
 
 /**
- * Gabungkan daftar peer baru dengan yang lama, pertahankan nama/avatar terakhir
- * kalau payload sesaat belum membawanya. Ini mencegah avatar/nama berkedip ke
- * default saat event peers datang berurutan (PeerUp/Status/Down/Profile).
+ * Gabungkan daftar peer baru dengan yang lama, pertahankan nama terakhir kalau
+ * payload sesaat belum membawanya. Avatar TIDAK dipertahankan saat field-nya
+ * null: Rust selalu mengirim `avatar` (string atau null), dan null berarti user
+ * memang menghapus fotonya — kalau dipertahankan, avatar lama tidak pernah hilang.
  */
 function mergePeers(incoming) {
   const prev = new Map(S.peers.map((p) => [p.id, p]));
@@ -146,7 +147,7 @@ function mergePeers(incoming) {
     return {
       ...p,
       name: p.name || old.name || String(p.id).slice(0, 6),
-      avatar: p.avatar || old.avatar || null,
+      avatar: p.avatar !== undefined ? p.avatar : (old.avatar || null),
     };
   });
 }
