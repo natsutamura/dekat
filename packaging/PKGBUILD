@@ -24,7 +24,7 @@ conflicts=('dekat')
 options=('!strip')   # binary sudah di-strip oleh profil release
 
 source=("https://github.com/natsutamura/dekat/releases/download/v${pkgver}/dekat-${pkgver}-linux-x64.tar.gz")
-sha256sums=('26e53c4b4ddde66669e6f2a01c1b0b9cb5149b582d06a077f007de6dccc90213')
+sha256sums=('c8302e7d267a03c906337ee8836fc9fe3c4d804c9fb19b85b9b432d0fea829d4')
 
 package() {
   install -Dm755 "${srcdir}/dekat-${pkgver}-linux-x64/usr/bin/dekat" \
