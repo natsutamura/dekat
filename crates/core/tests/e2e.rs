@@ -190,11 +190,35 @@ async fn typing_dan_read_receipt_sampai() {
 }
 
 #[tokio::test]
-async fn kirim_ke_room_tanpa_anggota_terhubung_ditolak() {
+async fn kirim_ke_room_tanpa_anggota_terhubung_tetap_lokal() {
     let (a, _b) = pair().await;
-    // room yang anggotanya tidak satu pun terkoneksi → harus error, bukan diam-diam hilang
-    let res = a.send_group(&["aku".to_string(), "dia".to_string()], "tidak ada tujuan");
-    assert!(res.is_err());
+    let mut ev_a = a.subscribe();
+    // Anggota lain offline semua: pesan tetap harus tersimpan di pengirim.
+    let members = vec![a.id().to_string(), "offline-1".to_string(), "offline-2".to_string()];
+    let (room, msg_id) = a
+        .send_group(&members, "tetap tersimpan")
+        .expect("grup harus tetap bisa dikirim walau anggota lain offline");
+
+    let (body, to) = timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(Event::Text {
+                id,
+                body,
+                to,
+                mine: true,
+                ..
+            }) = ev_a.recv().await
+            {
+                if id == msg_id {
+                    return (body, to);
+                }
+            }
+        }
+    })
+    .await
+    .expect("pesan grup lokal tidak di-emit");
+    assert_eq!(body, "tetap tersimpan");
+    assert_eq!(to, room);
 }
 
 /// Regresi: peer yang ketemu lewat handshake TCP tetap harus punya info OS,

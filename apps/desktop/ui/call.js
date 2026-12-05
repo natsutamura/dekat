@@ -92,6 +92,19 @@
     bar.dataset.kind = kind || "connecting";
   }
 
+  /** Kembalikan teks status sesuai fase panggilan saat ini. */
+  function restoreCallState() {
+    if (S.state === "offering") setState("menunggu dijawab…", "calling");
+    else if (S.state === "ringing") setState("menunggu dijawab…", "calling");
+    else if (S.state === "active") {
+      setState(isGroup() ? `${S.pcs.size + 1} peserta tersambung` : "tersambung", "active");
+    }
+  }
+
+  function callInfo(title, body) {
+    if (typeof window.toast === "function") window.toast(title, body);
+  }
+
   function isGroup() {
     return S.members.length > 2;
   }
@@ -193,8 +206,8 @@
   /** Menu pilih mikrofon. */
   async function micMenu() {
     const mics = await listMics();
-    if (!mics.length) return setState("tidak ada mikrofon terdeteksi", "error");
-    if (mics.length === 1) return setState("hanya satu mikrofon", "active");
+    if (!mics.length) return callInfo("Mikrofon", "Tidak ada mikrofon terdeteksi");
+    if (mics.length === 1) return callInfo("Mikrofon", "Hanya satu mikrofon terdeteksi");
     const r = btnMute.getBoundingClientRect();
     const items = mics.map((m) => ({
       label: (S.deviceId === m.id ? "✓ " : "") + m.label,
@@ -300,7 +313,7 @@
     try {
       next = await getMic(deviceId);
     } catch (e) {
-      setState("mikrofon gagal diganti", "error");
+      callInfo("Mikrofon", "Gagal mengganti mikrofon");
       return;
     }
     const track = next.getAudioTracks()[0];
@@ -315,7 +328,8 @@
     S.deviceId = deviceId;
     const w = watchLevel(next, null);
     if (w) S.analysers.set("self", w);
-    setState("mikrofon diganti", "active");
+    restoreCallState();
+    callInfo("Mikrofon", "Mikrofon diganti");
   }
 
   /** Daftar mikrofon yang tersedia (butuh izin mikrofon lebih dulu). */

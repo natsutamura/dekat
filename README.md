@@ -1,196 +1,81 @@
-# Dekat — iMessage-style, LAN-only, Rust
+<p align="center"><img src="apps/desktop/icons/icon.png" width="96" alt="Logo Dekat"></p>
 
-Chat P2P di jaringan lokal (tanpa server, tanpa internet) untuk **Windows, Linux, Android**.
-Namanya dari bahasa Indonesia: **dekat** — orang-orang yang ada di jaringamu, bukan di server orang lain.
-Tampilan mengikuti iMessage: bubble chat, tema dark/light, status online/idle/DND.
+<h1 align="center">Dekat</h1>
 
-> Catatan rename: aplikasi ini sebelumnya bernama *LAN Chat*. Build baru otomatis
-> memindahkan riwayat lama (`lanchat.db` → `dekat.db`, `~/.lanchat` → `~/.dekat`) saat pertama dijalankan.
-> Env var ikut berubah: `LANCHAT_*` → `DEKAT_*`.
+<h3 align="center">Chat, kirim file, dan telepon suara lewat WiFi/LAN</h3>
 
-Status: **M0–M4 desktop selesai** — app desktop Tauri v2, chat & grup, kelola anggota grup
-(admin = pembuat grup), kirim file (resume otomatis), panggilan suara 1:1 & grup (mesh),
-indikator bicara, pilih mikrofon, nama + foto profil, TLS 1.3 dengan autentikasi Ed25519,
-pairing QR, autostart, update langsung dari GitHub, installer Windows/Linux.
+<p align="center">Tanpa server, tanpa internet, tanpa akun. Semua chat tetap di perangkat kamu.</p>
 
-Yang belum: video call, code signing (butuh sertifikat), Android.
+<p align="center">
+  <a href="https://github.com/natsutamura/dekat/releases/latest/download/Dekat-setup.exe"><img src="https://img.shields.io/badge/Download_for_Windows-0078D4?style=for-the-badge&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2ZmZiI%2BPHBhdGggZD0iTTIgMmg5LjJ2OS4ySDJ6bTEwLjggMEgyMnY5LjJoLTkuMnpNMiAxMi44aDkuMlYyMkgyem0xMC44IDBIMjJWMjJoLTkuMnoiLz48L3N2Zz4=" height="34" alt="Download for Windows"></a>
+  &nbsp;
+  <a href="https://github.com/natsutamura/dekat/releases/latest/download/Dekat-x86_64.AppImage"><img src="https://img.shields.io/badge/Download_for_Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black" height="34" alt="Download for Linux"></a>
+</p>
 
-## Baru di v0.3.8
+<p align="center">
+  <a href="https://github.com/natsutamura/dekat/releases/latest"><img src="https://img.shields.io/github/v/release/natsutamura/dekat?label=version&color=0A84FF" height="20" alt="Versi terbaru"></a>
+  <a href="https://github.com/natsutamura/dekat/releases"><img src="https://img.shields.io/github/downloads/natsutamura/dekat/total?label=downloads&color=0A84FF" height="20" alt="Jumlah download"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-555555" height="20" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/built_with-Rust-555555?logo=rust" height="20" alt="Built with Rust">
+</p>
 
-- **Thumbnail `.jfif` / `.jpe`** — gambar JPEG dengan ekstensi tersebut sekarang tampil
-  inline seperti `.jpg`/`.png`, dan bisa diklik untuk lightbox.
-- **Outline drag-n-drop tidak nyangkut** — garis dashed di pinggir chat dibersihkan
-  setelah drop, termasuk fallback kalau event `drag-leave` tidak dikirim WebView2.
-- **Warna dot status akurat** — online hijau, idle oranye, DND merah, offline abu-abu.
-  Peer yang offline tidak lagi menampilkan dot hijau walau status terakhirnya online.
-- **Menu tray** — klik kanan icon tray: **Show**, **Set status** (Online / Idle / Do Not
-  Disturb), dan **Exit**. Klik kiri tetap memunculkan/memulihkan window.
+<p align="center">
+  <a href="#download--pasang"><b>Download</b></a>
+  &nbsp;·&nbsp;
+  <a href="#fitur">Fitur</a>
+  &nbsp;·&nbsp;
+  <a href="#cara-pakai">Cara pakai</a>
+  &nbsp;·&nbsp;
+  <a href="#keamanan">Keamanan</a>
+  &nbsp;·&nbsp;
+  <a href="UPDATE.md">Changelog</a>
+</p>
 
-## Baru di v0.3.7
+<p align="center"><img src="docs/screens/app-06-dark.png" width="880" alt="Tampilan Dekat dark mode: daftar chat, percakapan, dan status online"></p>
 
-- **Blokir kontak** — klik kanan chat DM → **Blokir kontak** (atau menu ⋯ di header).
-  Pesan dari kontak yang diblokir tetap dikirim dan tetap di-ACK, jadi pengirim masih
-  melihat **“Terkirim”**, tetapi pesannya tidak disimpan/ditampilkan di perangkat yang
-  memblokir. Typing, read receipt, panggilan, dan file dari kontak itu juga ditahan.
-  Buka blokir lewat **Pengaturan → Kontak diblokir**.
-- **Kontak diblokir disembunyikan** dari daftar “Di jaringan ini” dan dialog chat/grup baru.
-  Saat membuka DM yang diblokir, kolom chat dikunci sampai blokirnya dibuka.
+<p align="center"><sub>Gratis & open source &nbsp;·&nbsp; Windows 10/11 &nbsp;·&nbsp; Linux &nbsp;·&nbsp; Tanpa akun</sub></p>
 
-## Baru di v0.3.6
+## Download & pasang
 
-- **Update in-app benar-benar berfungsi** — field `download_url`/`asset_name` sekarang
-  dikirim sebagai `downloadUrl`/`assetName`, sesuai yang dibaca UI. Sebelumnya tombol
-  "Unduh & pasang" tidak pernah mendapat URL installer (pesan "aset installer tidak ditemukan").
-- **Tombol X Pengaturan** tidak lagi menimpa input saat modal di-scroll.
-- **Cek update** memakai halaman rilis GitHub (bukan API), jadi tidak kena 403 rate limit.
+**Windows** — download `Dekat-setup.exe` dari halaman Releases. Installer-nya per-user dan nggak butuh admin. Kalau muncul SmartScreen, klik **More info → Run anyway**. Ada juga `.msi` buat deployment massal. Butuh WebView2; Windows 11 sudah ada, Windows 10 biasanya juga sudah.
 
-## Baru di v0.3.5
+**Linux** — paling gampang pakai `Dekat-x86_64.AppImage`. Tersedia juga `.deb` buat Debian/Ubuntu dan tar.gz buat Arch (`packaging/PKGBUILD`). Butuh `libwebkit2gtk-4.1`.
 
-- **Popup pesan baru** — jendela kecil always-on-top saat app di belakang; klik di mana saja
-  untuk membuka percakapan. Tetap tampil walau Focus Assist menekan toast Windows.
-- **Notifikasi lebih andal** — notifikasi native dikirim saat jendela tidak fokus/minimized,
-  tidak lagi bergantung pada chat yang sedang aktif.
-- **Avatar profil diperbaiki** — avatar dari handshake tidak hilang lagi, dan menghapus foto
-  ikut terhapus di peer lain.
-- **Keamanan** — `from`/`id` setiap frame wajib cocok dengan identitas peer TLS, jadi tidak
-  bisa memunculkan kontak atau pesan atas nama orang lain.
-- **Hapus percakapan** — klik kanan thread → hapus dari perangkat ini.
-- **Pairing manual** tidak menggantung, dan peer dengan koneksi TCP aktif tidak ditandai
-  offline saat multicast diblok.
-- **Pengaturan** punya tombol tutup ✕; **autostart** otomatis aktif saat install/update.
+**Update** — buka Pengaturan → Cek update. Internet cuma dipakai buat cek versi; chat tetap lewat LAN.
 
-## Baru di v0.3.4
+## Fitur
 
-- **Update dari dalam aplikasi** — Pengaturan → **Cek update**. Versi baru diunduh dari
-  GitHub Releases dan installernya dijalankan otomatis (Windows), tanpa install ulang manual.
-- **Kelola grup** — pembuat grup menjadi admin: ganti nama, tambah/keluarkan anggota, atau
-  hapus grup. Anggota lain bisa keluar sendiri. Perubahan langsung disebar ke peer yang online.
-- **Zoom-out lebih jauh** — batas zoom turun dari 80% ke **50%**, jadi gambar ikut mengecil
-  sekitar 37% saat di-zoom out maksimal.
-- **Autostart** — toggle "Jalankan saat login" di Pengaturan (Windows Run / `.desktop` Linux).
-- Perbaikan: tombol `+` tidak hilang lagi saat jendela dikecilkan, tombol lampiran & kirim
-  sejajar dengan chat bar, dan klik tray memulihkan jendela yang sedang di-minimize.
+- Chat pribadi
+- Chat grup, termasuk sebutan @anggota
+- Balas pesan dan reaksi emoji
+- Kirim file, bisa drag & drop
+- Voice chat 1:1 dan grup
+- Status online, idle, DND (idle otomatis)
+- Tema gelap dan terang
+- Blokir kontak
+- Notifikasi pesan baru dan panggilan masuk
 
-## Jalanin app desktop
+## Cara pakai
 
-```bash
-# butuh dependency Tauri (Debian/Ubuntu):
-#   libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev build-essential
-cargo build -p dekat-desktop
-DEKAT_NAME=ray DEKAT_PORT=42101 DEKAT_DIR=~/.dekat-ray \
-  ./target/debug/dekat-desktop
-```
+Buka Dekat di perangkat yang ada di WiFi/LAN yang sama. Peer yang online bakal muncul di **Di jaringan ini**. Klik buat chat, atau tombol **+** buat bikin grup.
 
-Dua instance di satu mesin cukup beda `DEKAT_PORT` + `DEKAT_DIR`.
-Di mesin lain (satu network) pakai port default saja — keduanya otomatis saling menemukan.
+Tombol telepon di kanan atas buat voice chat. Klik kanan chat kalau mau blokir kontak, hapus percakapan, atau bersihin chat.
 
-## Jalanin CLI (buat debugging core)
+Kalau perangkat nggak saling nemu (biasanya di WiFi kantor/kampus), pakai **Pairing QR** di Pengaturan.
 
-```bash
-./target/debug/dekat --name ray --port 42001 --dir ~/.dekat
-```
+## Keamanan
 
-```
-<teks>              broadcast ke semua peer
-/dm <id|nama> <txt> chat pribadi
-/peers              daftar peer + status koneksi
-/ping               info node sendiri
-```
+Koneksi pakai TLS 1.3 dan identitas peer dicek pakai Ed25519, jadi orang nggak bisa ngaku-ngaku jadi kontak lain.
 
-Kalau jaringan memblok multicast, tambahkan seed manual: `--seed 10.10.1.28:41234`.
+Yang belum ada: pinning TOFU dan tanda tangan per pesan. Buat obrolan sensitif, mending jangan dipakai di jaringan publik.
 
-## Fitur yang sudah jalan
+## Catatan
 
-| fitur | status |
-|---|---|
-| Chat 1:1 (DM) | ✅ dua arah, terbukti di app nyata |
-| Group chat | ✅ room deterministik dari daftar anggota |
-| Kelola grup | ✅ admin (pembuat grup): ganti nama, tambah/keluarkan anggota, hapus grup; anggota bisa keluar |
-| Broadcast ke semua peer | ✅ |
-| Riwayat lokal | ✅ SQLite, persisten antar restart |
-| Clear chat | ✅ klik kanan thread → hapus semua pesan |
-| Hapus percakapan | ✅ klik kanan thread → hapus thread dari perangkat ini (peer tetap di jaringan) |
-| Blokir kontak | ✅ senyap: pengirim tetap melihat “Terkirim”, pesan/file/panggilan dari kontak diblokir tidak masuk; unblock di Pengaturan |
-| Thumbnail gambar | ✅ png/jpg/jpeg/jfif/jpe/gif/webp tampil inline; klik untuk lightbox |
-| Menu tray | ✅ klik kanan: Show / Set status / Exit; klik kiri memunculkan window |
-| Mark read / unread | ✅ badge unread + tanda manual |
-| Typing indicator | ✅ (DM) |
-| Progress transfer file | ✅ |
-| Read receipt (✓✓) | ✅ |
-| Status online / idle / DND | ✅ + tersebar real-time ke peer |
-| Tema dark / light | ✅ |
-| Custom bubble (warna, radius) | ✅ di Pengaturan |
-| Zoom chat | ✅ 50%–160% `Ctrl + +`, `Ctrl + -`, `Ctrl + 0`, `Ctrl + scroll` (gambar & kartu ikut) |
-| Window resize | ✅ bebas (min 720×480) |
-| Avatar inisial + status dot | ✅ badge di pojok avatar, klik untuk ganti status |
-| Draft per chat | ✅ ketikan belum terkirim tidak pindah saat ganti percakapan |
-| Emoji picker | ✅ |
-| Notifikasi in-app (toast) | ✅ |
-| Popup pesan baru | ✅ jendela kecil always-on-top saat app di belakang; klik di mana saja untuk membuka chat |
-| Tray icon | ✅ tombol close menyembunyikan ke tray; klik tray / menu Buka memulihkan jendela |
-| Autostart | ✅ aktif otomatis saat install/update, toggle "Jalankan saat login" di Pengaturan |
-| Update in-app | ✅ cek versi + unduh & pasang installer dari GitHub Releases |
-| Kirim file (DM, chunked + sha256) | ✅ tombol lampiran / drag & drop |
-| Voice call 1:1 (WebRTC) | ✅ mute, timer, popup panggilan masuk |
-| Video call / group call | ⬜ M5-lanjut |
-| Android | ⬜ M4 |
+- **Windows**: izinkan Dekat di firewall pas pertama kali buka. Kalau notifikasi cuma masuk Action Center, matiin Focus Assist.
+- **Linux**: butuh WebKitGTK 4.1.
+- **Android**: belum ada.
+- **WiFi kantor/kampus**: biasanya memblok koneksi antar perangkat. Kalau nggak ketemu, coba jaringan lain atau Pairing QR.
 
-## Struktur
+## Changelog
 
-```
-crates/core/       lib: proto, identity, discovery, node, store (SQLite)
-crates/cli/        harness CLI buat nguji core
-apps/desktop/      app Tauri v2 (Rust) + ui/ (HTML/CSS/JS, tanpa framework)
-apps/mockup/       mockup statis HTML (arsip, sudah digantikan app nyata)
-docs/              PROTOCOL.md, ROADMAP.md, UI-SPEC.md, M0-RESULT.md, M1-M2-RESULT.md
-```
-
-UI tidak pakai bundler/framework: `apps/desktop/ui/` berisi 3 file (html/css/js) yang
-di-embed ke binary. `preview.html` + `mock-tauri.js` dipakai buat buka UI yang sama di
-browser tanpa Tauri (data contoh).
-
-## Test
-
-```bash
-cargo test                       # 50 test (25 unit + 25 integrasi dua node nyata)
-bash scripts/e2e-m0.sh           # dua instance CLI chat-chatan
-bash scripts/e2e-ui.sh           # dua window app desktop, chat + zoom + tema
-bash scripts/e2e-file.sh         # transfer file via CLI + verifikasi sha256
-bash scripts/e2e-file-ui.sh      # transfer file via dialog GUI asli + sha256
-bash scripts/check-zoom.sh       # zoom lewat keyboard, dibuktikan dari SQLite
-bash scripts/check-dark.sh       # tema dark persisten antar restart
-bash scripts/e2e-call.sh         # signalling call: offer → answer → ice → end
-```
-
-## Keamanan (status jujur)
-
-Transport sudah **TLS 1.3** dan identitas peer diautentikasi Ed25519 saat handshake.
-Setiap frame yang membawa `from`/`id` diverifikasi harus sama dengan identitas peer
-di koneksi TLS itu, dan nama pengirim diambil dari profil peer yang terautentikasi —
-jadi peer tidak bisa memunculkan kontak atau pesan atas nama orang lain.
-Yang belum: **pinning TOFU** dan **tanda tangan per pesan** (isi frame teks belum
-ditandatangani), jadi kepercayaan masih bergantung pada sertifikat self-signed yang
-dibuat lokal. Untuk percakapan sensitif, jangan dipakai di jaringan yang tidak dipercaya
-sampai dua hal itu selesai.
-
-## Catatan platform
-
-- **Windows**: butuh WebView2 runtime (Windows 11 sudah ada). Firewall akan minta izin saat
-  pertama listen — wajib diizinkan, kalau tidak peer tidak bisa connect.
-- **Linux**: butuh `libwebkit2gtk-4.1`. Di X11 tanpa compositor, window bisa tampak abu-abu
-  saat tidak fokus (xfwm4 `inactive_opacity`), bukan bug app.
-- **Update**: cek versi butuh internet ke GitHub. Di Windows installer dijalankan otomatis;
-  di Linux berkas AppImage diunduh dan dibuka. Chat tetap 100% LAN tanpa internet.
-- **Notifikasi Windows**: kalau toast hanya muncul di Action Center tanpa banner, matikan
-  **Focus Assist** (Settings → System → Focus assist → Off) atau klik ikon Focus di tray.
-  Selain toast native, Dekat menampilkan **popup kecil sendiri** saat ada pesan baru dan
-  jendela utama tidak fokus/visible, jadi pesan tetap kelihatan walau Focus Assist aktif.
-- **Android**: belum dibangun; wajib `MulticastLock` + izin `NEARBY_WIFI_DEVICES` untuk discovery.
-- **WiFi kampus/kantor**: AP/client isolation memblok P2P sepenuhnya — tidak bisa diakali dari app.
-
-## Screenshot (dari app nyata, bukan mockup)
-
-![Discovery](docs/screens/app-01-discovery.png)
-![Chat](docs/screens/app-03-chat.png)
-![Edit grup](docs/screens/app-07-group-edit.png)
-![Dark](docs/screens/app-06-dark.png)
+Riwayat versi dan catatan developer ada di [UPDATE.md](UPDATE.md).

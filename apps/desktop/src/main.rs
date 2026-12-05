@@ -2,13 +2,14 @@
 
 //! App desktop Dekat (Tauri v2). Frontend statis ada di `ui/`.
 
+use dekat_core::proto::ReplyRef;
 use dekat_core::{
     is_room, room_id, Attachment, Config, Event, Node, Status, Store, StoredMessage, Thread,
     BROADCAST,
 };
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State};
 
@@ -24,6 +25,25 @@ struct App {
 }
 
 type AppState = Arc<App>;
+
+struct TrayStatusItems {
+    online: CheckMenuItem<tauri::Wry>,
+    idle: CheckMenuItem<tauri::Wry>,
+    dnd: CheckMenuItem<tauri::Wry>,
+}
+
+static TRAY_STATUS: Mutex<Option<TrayStatusItems>> = Mutex::new(None);
+
+/// Samakan centang menu tray dengan status presence yang aktif.
+fn update_tray_checks(status: Status) {
+    if let Ok(items) = TRAY_STATUS.lock() {
+        if let Some(items) = items.as_ref() {
+            let _ = items.online.set_checked(status == Status::Online);
+            let _ = items.idle.set_checked(status == Status::Idle);
+            let _ = items.dnd.set_checked(status == Status::Dnd);
+        }
+    }
+}
 
 fn e2s<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
@@ -402,7 +422,12 @@ fn create_group(
 
 #[tauri::command]
 #[allow(non_snake_case)] // argumen camelCase biar cocok dengan invoke() di JS
-fn send(state: State<AppState>, threadId: String, body: String) -> Result<(), String> {
+fn send(
+    state: State<AppState>,
+    threadId: String,
+    body: String,
+    replyTo: Option<ReplyRef>,
+) -> Result<(), String> {
     let st = state.inner().clone();
     if body.trim().is_empty() {
         return Ok(());
@@ -420,17 +445,78 @@ fn send(state: State<AppState>, threadId: String, body: String) -> Result<(), St
             // Room id tetap dipakai walau anggota berubah, supaya riwayat grup
             // tidak "hilang" setelah admin mengeluarkan seseorang.
             st.node
-                .send_group_room(&t.id, &t.members, &body, &t.name, &t.creator)
+                .send_group_room_reply(
+                    &t.id,
+                    &t.members,
+                    &body,
+                    &t.name,
+                    &t.creator,
+                    replyTo,
+                )
                 .map_err(e2s)?;
         }
         "broadcast" => {
-            st.node.send_text(BROADCAST, &body).map_err(e2s)?;
+            st.node
+                .send_text_reply(BROADCAST, &body, replyTo)
+                .map_err(e2s)?;
         }
         _ => {
-            st.node.send_text(&t.id, &body).map_err(e2s)?;
+            st.node
+                .send_text_reply(&t.id, &body, replyTo)
+                .map_err(e2s)?;
         }
     }
     Ok(())
+}
+
+#[tauri::command]
+#[allow(non_snake_case)]
+fn toggle_reaction(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    threadId: String,
+    messageId: String,
+    emoji: String,
+) -> Result<bool, String> {
+    let st = state.inner().clone();
+    let emoji = emoji.trim().to_string();
+    if emoji.is_empty() || emoji.chars().count() > 8 {
+        return Err("emoji tidak valid".into());
+    }
+    let t = st
+        .store
+        .thread(&threadId)
+        .map_err(e2s)?
+        .ok_or_else(|| "thread tidak dikenal".to_string())?;
+    let me = me_of(&st.node);
+    let added = st
+        .store
+        .toggle_reaction(&threadId, &messageId, &me.id, &me.name, &emoji)
+        .map_err(e2s)?
+        .ok_or_else(|| "pesan tidak ditemukan".to_string())?;
+
+    if t.kind == "group" {
+        let _ = st
+            .node
+            .send_reaction(&t.id, &messageId, &emoji, added, Some(t.members.clone()));
+    } else if t.kind == "dm" {
+        let _ = st
+            .node
+            .send_reaction(&t.id, &messageId, &emoji, added, None);
+    }
+
+    let _ = app.emit(
+        "lc://reaction",
+        serde_json::json!({
+            "threadId": threadId,
+            "messageId": messageId,
+            "emoji": emoji,
+            "add": added,
+            "from": me.id,
+            "fromName": me.name,
+        }),
+    );
+    Ok(added)
 }
 
 #[tauri::command]
@@ -597,7 +683,9 @@ fn delete_conversation(state: State<AppState>, threadId: String) -> Result<(), S
 #[allow(non_snake_case)] // argumen camelCase biar cocok dengan invoke() di JS
 fn set_status(state: State<AppState>, status: String) -> Result<(), String> {
     let st = state.inner().clone();
-    st.node.set_status(Status::parse(&status));
+    let status = Status::parse(&status);
+    st.node.set_status(status);
+    update_tray_checks(status);
     Ok(())
 }
 
@@ -667,6 +755,8 @@ async fn send_file(
                     sha256: dekat_core::files::sha256_file(&path).unwrap_or_default(),
                     mime: String::new(),
                 }),
+                reply_to: None,
+                reactions: Vec::new(),
             };
             st.store.save_message(&m).map_err(e2s)?;
             let _ = app.emit(
@@ -732,6 +822,8 @@ async fn send_file_path(
             sha256: sha,
             mime: String::new(),
         }),
+        reply_to: None,
+        reactions: Vec::new(),
     };
     st.store.save_message(&m).map_err(e2s)?;
     let _ = app.emit(
@@ -838,13 +930,48 @@ fn register_aumid() {
 #[cfg(not(windows))]
 fn register_aumid() {}
 
+/// Kirim ulang reaksi yang sudah tersimpan ke peer yang baru online.
+/// Idempoten: penerima memakai INSERT OR REPLACE, jadi aman kalau diulang.
+fn sync_reactions_to_peer(st: &AppState, peer_id: &str) {
+    if is_blocked(&st.store, peer_id) {
+        return;
+    }
+    let threads = match st.store.threads() {
+        Ok(t) => t,
+        Err(_) => return,
+    };
+    for t in threads {
+        let relevant = if t.kind == "dm" {
+            t.id == peer_id
+        } else {
+            t.members.iter().any(|m| m == peer_id)
+        };
+        if !relevant {
+            continue;
+        }
+        let reactions = match st.store.thread_reactions(&t.id) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let members = if t.kind == "group" {
+            Some(t.members.clone())
+        } else {
+            None
+        };
+        for (msg_id, r) in reactions {
+            if r.from_id == peer_id {
+                continue;
+            }
+            let _ = st
+                .node
+                .send_reaction_to(peer_id, &t.id, &msg_id, &r.emoji, true, members.clone());
+        }
+    }
+}
+
 /// Notifikasi native saat pesan masuk dan jendela tidak fokus.
-///
-/// `request_user_attention` yang membuat tombol taskbar berkedip di Windows
-/// (Critical = kedip terus sampai diklik; Informational = sekali).
 fn notify_incoming(app: &tauri::AppHandle, msg: &StoredMessage, thread_id: &str) {
     use tauri_plugin_notification::NotificationExt;
-
     let body = if msg.body.trim().is_empty() {
         match &msg.attachment {
             Some(a) => format!("📎 {}", a.name),
@@ -1120,6 +1247,7 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             members,
             room_name,
             room_creator,
+            reply_to,
         } => {
             // Blokir senyap: frame sudah di-ACK oleh core, jadi pengirim tetap
             // melihat "Terkirim"; di sini pesannya tidak disimpan/ditampilkan.
@@ -1157,6 +1285,8 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
                 delivered: false,
                 read: false,
                 attachment: None,
+                reply_to,
+                reactions: Vec::new(),
             };
             if st.store.save_message(&msg).is_err() {
                 return;
@@ -1211,6 +1341,35 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
         Event::Ack { id, ts } => {
             let _ = app.emit("lc://ack", serde_json::json!({ "messageId": id, "ts": ts }));
         }
+        Event::Reaction {
+            message_id,
+            thread_id,
+            from,
+            from_name,
+            emoji,
+            add,
+        } => {
+            if is_blocked(&st.store, &from) {
+                return;
+            }
+            if st
+                .store
+                .set_reaction(&thread_id, &message_id, &from, &from_name, &emoji, add)
+                .unwrap_or(false)
+            {
+                let _ = app.emit(
+                    "lc://reaction",
+                    serde_json::json!({
+                        "threadId": thread_id,
+                        "messageId": message_id,
+                        "emoji": emoji,
+                        "add": add,
+                        "from": from,
+                        "fromName": from_name,
+                    }),
+                );
+            }
+        }
         Event::Typing { from, to, on } => {
             if is_blocked(&st.store, &from) {
                 return;
@@ -1239,6 +1398,18 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
         | Event::PeerDown(_)
         | Event::PeerStatus { .. }
         | Event::PeerProfile { .. } => {
+            let _ = app.emit("lc://peers", serde_json::json!({ "peers": peers_of(&st.node) }));
+        }
+        Event::PeerConnected(id) => {
+            sync_reactions_to_peer(&st, &id);
+            // Ulangi setelah peer selesai startup. Reaksi pertama bisa tiba
+            // sebelum event loop UI peer siap dan hilang.
+            let st_late = st.clone();
+            let id_late = id.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(2000));
+                sync_reactions_to_peer(&st_late, &id_late);
+            });
             let _ = app.emit("lc://peers", serde_json::json!({ "peers": peers_of(&st.node) }));
         }
         Event::GroupUpdated {
@@ -1342,6 +1513,8 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
                     sha256: String::new(),
                     mime: String::new(),
                 }),
+                reply_to: None,
+                reactions: Vec::new(),
             };
             let _ = st.store.save_message(&msg);
             let _ = st.store.bump_unread(&thread_id);
@@ -1400,6 +1573,8 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
                         .unwrap_or_default(),
                     mime: String::new(),
                 }),
+                reply_to: None,
+                reactions: Vec::new(),
             };
             let _ = st.store.save_message(&msg);
             let _ = app.emit(
@@ -1423,6 +1598,43 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             if is_blocked(&st.store, &from) {
                 return;
             }
+            let group_call = members.len() > 2;
+            let caller = if from_name.trim().is_empty() {
+                "Seseorang".to_string()
+            } else {
+                from_name.clone()
+            };
+            let thread_id = if group_call {
+                st.store
+                    .threads()
+                    .ok()
+                    .and_then(|ts| {
+                        ts.into_iter()
+                            .find(|t| {
+                                t.kind == "group"
+                                    && t.members.iter().any(|m| m == &from)
+                            })
+                            .map(|t| t.id)
+                    })
+                    .unwrap_or_else(|| from.clone())
+            } else {
+                from.clone()
+            };
+            {
+                use tauri_plugin_notification::NotificationExt;
+                let _ = app
+                    .notification()
+                    .builder()
+                    .title("Panggilan suara masuk")
+                    .body(&caller)
+                    .show();
+            }
+            let body = if group_call {
+                format!("{caller} · panggilan grup")
+            } else {
+                format!("{caller} sedang memanggil")
+            };
+            show_notification_popup(&app, &st, &thread_id, "Panggilan suara", &body);
             let _ = app.emit(
                 "lc://call-incoming",
                 serde_json::json!({
@@ -1622,6 +1834,7 @@ fn show_main(app: &tauri::AppHandle) {
 fn set_status_from_tray(app: &tauri::AppHandle, status: Status) {
     if let Some(st) = app.try_state::<AppState>() {
         st.node.set_status(status);
+        update_tray_checks(status);
         let _ = app.emit(
             "lc://my-status",
             serde_json::json!({ "status": status.as_str() }),
@@ -2061,9 +2274,25 @@ fn main() {
             // gagal (mis. tidak ada host AppIndicator), app tetap harus jalan.
             let tray_result = (|| -> tauri::Result<()> {
                 let show_i = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
-                let online_i = MenuItem::with_id(app, "status_online", "Online", true, None::<&str>)?;
-                let idle_i = MenuItem::with_id(app, "status_idle", "Idle", true, None::<&str>)?;
-                let dnd_i = MenuItem::with_id(app, "status_dnd", "Do Not Disturb", true, None::<&str>)?;
+                let online_i =
+                    CheckMenuItem::with_id(app, "status_online", "Online", true, true, None::<&str>)?;
+                let idle_i =
+                    CheckMenuItem::with_id(app, "status_idle", "Idle", true, false, None::<&str>)?;
+                let dnd_i = CheckMenuItem::with_id(
+                    app,
+                    "status_dnd",
+                    "Do Not Disturb",
+                    true,
+                    false,
+                    None::<&str>,
+                )?;
+                if let Ok(mut items) = TRAY_STATUS.lock() {
+                    *items = Some(TrayStatusItems {
+                        online: online_i.clone(),
+                        idle: idle_i.clone(),
+                        dnd: dnd_i.clone(),
+                    });
+                }
                 let status_menu =
                     Submenu::with_items(app, "Set status", true, &[&online_i, &idle_i, &dnd_i])?;
                 let sep = PredefinedMenuItem::separator(app)?;
@@ -2078,7 +2307,9 @@ fn main() {
                         "status_online" => set_status_from_tray(app, Status::Online),
                         "status_idle" => set_status_from_tray(app, Status::Idle),
                         "status_dnd" => set_status_from_tray(app, Status::Dnd),
-                        "quit" => app.exit(0),
+                        "quit" => {
+                            app.exit(0);
+                        }
                         _ => {}
                     })
                     .on_tray_icon_event(|tray, event| {
@@ -2140,6 +2371,8 @@ fn main() {
                 cfg.discovery = false;
             }
 
+            let seeds = cfg.seeds.clone();
+            let discovery = cfg.discovery;
             let node = match tauri::async_runtime::block_on(Node::start(cfg)) {
                 Ok(n) => n,
                 Err(e) => fatal(
@@ -2149,6 +2382,20 @@ fn main() {
                     ),
                 ),
             };
+            // Mode multi-instance memakai DEKAT_DISCOVERY=0 + DEKAT_SEED ke
+            // instance utama. spawn_discovery tidak jalan saat discovery=false, jadi
+            // dial seed secara eksplisit (dengan reconnect kalau putus).
+            if !discovery {
+                for seed in seeds {
+                    let n = node.clone();
+                    tauri::async_runtime::spawn(async move {
+                        loop {
+                            let _ = n.connect_peer(seed).await;
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        }
+                    });
+                }
+            }
             // Judul window menyertakan nama node supaya dua instance di satu host
             // (dan skrip uji xdotool) bisa dibedakan.
             if let Some(win) = app.get_webview_window("main") {
@@ -2172,6 +2419,7 @@ fn main() {
                 popup_gen: Mutex::new(0),
             });
             app.manage(state.clone());
+            update_tray_checks(state.node.status());
 
             // Terapkan blokir yang tersimpan sebelum event pertama datang.
             state.node.set_blocked_list(blocked_ids(&state.store));
@@ -2234,6 +2482,7 @@ fn main() {
             mark_read,
             set_unread,
             clear_chat,
+            toggle_reaction,
             update_group,
             delete_group,
             leave_group,

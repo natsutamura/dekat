@@ -81,6 +81,7 @@ fn print_event(e: Event) {
             p.addr.port()
         ),
         Event::PeerDown(id) => println!("  - {} keluar", &id[..6.min(id.len())]),
+        Event::PeerConnected(_) => {}
         Event::Text {
             from,
             from_name,
@@ -170,6 +171,7 @@ fn print_event(e: Event) {
             "  - grup {} dihapus admin",
             &room_id[..6.min(room_id.len())]
         ),
+        Event::Reaction { .. } => {}
         Event::Warn(w) => println!("! {w}"),
     }
 }

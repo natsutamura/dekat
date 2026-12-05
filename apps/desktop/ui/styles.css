@@ -97,7 +97,7 @@ body{
 .head-status.typing{color:var(--accent)}
 
 .messages{flex:1;overflow-y:auto;overflow-x:hidden;padding:16px 18px 8px;display:flex;flex-direction:column;
-          gap:2px;font-size:calc(14px * var(--scale));scroll-behavior:smooth}
+          gap:2px;font-size:calc(14px * var(--scale))}
 .empty{margin:auto;text-align:center;color:var(--text-2);font-size:13px;line-height:1.6;user-select:none}
 .empty-icon{font-size:34px;margin-bottom:6px;opacity:.8}
 .empty-sub{font-size:11.5px;opacity:.8;margin-top:2px}
@@ -122,7 +122,29 @@ body{
 .meta .tick{color:var(--text-2)}
 .meta .tick.read{color:var(--accent)}
 
+.reply-quote{max-width:100%;border-left:3px solid var(--accent);background:rgba(127,127,127,.12);
+             border-radius:8px;padding:4px 8px;margin-bottom:4px;font-size:calc(12px * var(--scale))}
+.reply-quote-name{font-weight:600;color:var(--accent);margin-bottom:1px}
+.reply-quote-text{color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.row.me .reply-quote{background:rgba(255,255,255,.16);border-left-color:#fff}
+.row.me .reply-quote-name{color:#fff}
+.row.me .reply-quote-text{color:rgba(255,255,255,.8)}
+
+.reactions{display:none;gap:4px;margin-top:3px;flex-wrap:wrap}
+.reactions.has{display:flex}
+.reaction-chip{border:1px solid var(--border);background:var(--bg-window);color:var(--text);
+               border-radius:999px;padding:1px 7px;font-size:12px;line-height:1.5;cursor:pointer}
+.reaction-chip:hover{background:var(--hover)}
+.reaction-chip.mine{border-color:var(--accent);color:var(--accent)}
+
 /* ---------------- chat bar ---------------- */
+.reply-bar{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:7px 14px 0;background:var(--bg-window)}
+.reply-bar[hidden]{display:none}
+.reply-bar-main{flex:1;min-width:0;border-left:3px solid var(--accent);padding-left:8px}
+.reply-bar-name{font-size:11.5px;font-weight:600;color:var(--accent)}
+.reply-bar-text{font-size:12px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.reply-bar-x{border:0;background:transparent;color:var(--text-2);font-size:14px;cursor:pointer;padding:2px 4px}
+.reply-bar-x:hover{color:var(--text)}
 .chatbar{flex:0 0 auto;padding:10px 14px 14px;display:flex;align-items:flex-end;gap:8px}
 .chatbar[hidden]{display:none}
 .circle{width:28px;height:28px;border-radius:50%;border:0;background:var(--input-bg);color:var(--text-2);
@@ -156,8 +178,20 @@ body{
 .emoji-grid button{border:0;background:transparent;font-size:18px;cursor:pointer;border-radius:6px;padding:2px;line-height:1.3}
 .emoji-grid button:hover{background:var(--hover)}
 
+.mention-pop{position:fixed;z-index:45;background:var(--bg-window);border:1px solid var(--border);border-radius:10px;
+             box-shadow:var(--shadow);padding:4px;min-width:180px;max-height:210px;overflow-y:auto}
+.mention-item{display:block;width:100%;text-align:left;border:0;background:transparent;color:var(--text);
+              padding:6px 8px;border-radius:7px;font:inherit;font-size:12.5px;cursor:pointer}
+.mention-item:hover{background:var(--hover)}
+.mention-item .sub{color:var(--text-2);font-size:11px;margin-left:6px}
+
 .menu{position:fixed;z-index:50;background:var(--bg-window);border:1px solid var(--border);border-radius:10px;
       box-shadow:var(--shadow);padding:5px;min-width:190px}
+.ctx-emojis{display:flex;gap:2px;flex-wrap:wrap;padding:2px 2px 6px;margin-bottom:4px;border-bottom:1px solid var(--border)}
+.menu .ctx-emoji{width:28px;height:28px;border:0;border-radius:7px;background:transparent;font-size:17px;line-height:1;
+          display:grid;place-items:center;cursor:pointer;padding:0}
+.menu .ctx-emoji:hover{background:var(--hover);color:var(--text)}
+.menu .ctx-emoji.on{background:var(--hover);box-shadow:inset 0 0 0 1px var(--accent)}
 .menu button{display:block;width:100%;text-align:left;border:0;background:transparent;color:var(--text);
              font:inherit;font-size:13px;padding:7px 10px;border-radius:7px;cursor:pointer}
 .menu button:hover{background:var(--accent);color:#fff}

@@ -80,6 +80,9 @@ pub struct Peer {
 #[derive(Clone, Debug)]
 pub enum Event {
     PeerUp(Peer),
+    /// Koneksi TCP baru selesai diautentikasi. Berbeda dari `PeerUp` yang
+    /// hanya sekali per peer: event ini muncul lagi setiap peer reconnect.
+    PeerConnected(String),
     PeerDown(String),
     Text {
         id: String,
@@ -94,6 +97,17 @@ pub enum Event {
         room_name: String,
         /// Node id pembuat grup (admin), kosong untuk DM/broadcast.
         room_creator: String,
+        /// Pesan yang dikutip (kalau ini balasan).
+        reply_to: Option<ReplyRef>,
+    },
+    /// Seseorang menambah/menghapus reaksi di sebuah pesan.
+    Reaction {
+        message_id: String,
+        thread_id: String,
+        from: String,
+        from_name: String,
+        emoji: String,
+        add: bool,
     },
     /// Admin mengubah nama/anggota grup.
     GroupUpdated {
@@ -426,7 +440,18 @@ impl Node {
 
     /// Kirim teks ke satu peer, atau [`BROADCAST`].
     pub fn send_text(&self, to: &str, body: &str) -> Result<String> {
-        let (msg_id, ts) = self.dispatch(vec![to.to_string()], to.to_string(), body, None)?;
+        self.send_text_reply(to, body, None)
+    }
+
+    /// Kirim teks dengan kutipan pesan (reply).
+    pub fn send_text_reply(
+        &self,
+        to: &str,
+        body: &str,
+        reply_to: Option<ReplyRef>,
+    ) -> Result<String> {
+        let (msg_id, ts) =
+            self.dispatch(vec![to.to_string()], to.to_string(), body, None, reply_to.clone())?;
         self.emit(Event::Text {
             id: msg_id.clone(),
             from: self.0.id.clone(),
@@ -438,6 +463,7 @@ impl Node {
             members: None,
             room_name: String::new(),
             room_creator: String::new(),
+            reply_to,
         });
         Ok(msg_id)
     }
@@ -474,6 +500,19 @@ impl Node {
         room_name: &str,
         room_creator: &str,
     ) -> Result<(String, String)> {
+        self.send_group_room_reply(room_id, members, body, room_name, room_creator, None)
+    }
+
+    /// Sama seperti `send_group_room`, tapi pesannya membawa kutipan (reply).
+    pub fn send_group_room_reply(
+        &self,
+        room_id: &str,
+        members: &[String],
+        body: &str,
+        room_name: &str,
+        room_creator: &str,
+        reply_to: Option<ReplyRef>,
+    ) -> Result<(String, String)> {
         let room = room_id.to_string();
         let (msg_id, ts) = self.dispatch_named(
             members.to_vec(),
@@ -482,6 +521,8 @@ impl Node {
             Some(members.to_vec()),
             room_name,
             room_creator,
+            reply_to.clone(),
+            true,
         )?;
         self.emit(Event::Text {
             id: msg_id.clone(),
@@ -494,9 +535,62 @@ impl Node {
             members: Some(members.to_vec()),
             room_name: room_name.to_string(),
             room_creator: room_creator.to_string(),
+            reply_to,
         });
         let _ = ts;
         Ok((room, msg_id))
+    }
+
+    /// Kirim reaksi emoji. Untuk grup, `members` harus memuat id sendiri.
+    pub fn send_reaction(
+        &self,
+        to: &str,
+        message_id: &str,
+        emoji: &str,
+        add: bool,
+        members: Option<Vec<String>>,
+    ) -> Result<()> {
+        let frame = Frame::Reaction {
+            message_id: message_id.to_string(),
+            from: self.0.id.clone(),
+            to: to.to_string(),
+            emoji: emoji.to_string(),
+            add,
+            members: members.clone(),
+            ts: now_ms(),
+        };
+        match members {
+            Some(m) => {
+                self.send_frame_targets(&m, frame);
+                Ok(())
+            }
+            None => self.send_to(to, frame),
+        }
+    }
+
+    /// Kirim reaksi langsung ke satu peer tertentu (dipakai untuk sinkronisasi
+    /// setelah peer yang tadinya offline kembali online).
+    pub fn send_reaction_to(
+        &self,
+        target: &str,
+        to: &str,
+        message_id: &str,
+        emoji: &str,
+        add: bool,
+        members: Option<Vec<String>>,
+    ) -> Result<()> {
+        self.send_to(
+            target,
+            Frame::Reaction {
+                message_id: message_id.to_string(),
+                from: self.0.id.clone(),
+                to: to.to_string(),
+                emoji: emoji.to_string(),
+                add,
+                members,
+                ts: now_ms(),
+            },
+        )
     }
 
     /// Beri tahu anggota (termasuk yang dikeluarkan) tentang perubahan grup.
@@ -863,8 +957,9 @@ impl Node {
         to_field: String,
         body: &str,
         members: Option<Vec<String>>,
+        reply_to: Option<ReplyRef>,
     ) -> Result<(String, u64)> {
-        self.dispatch_named(targets, to_field, body, members, "", "")
+        self.dispatch_named(targets, to_field, body, members, "", "", reply_to, false)
     }
 
     /// Sama seperti `dispatch`, tapi menyertakan nama grup di frame.
@@ -876,6 +971,8 @@ impl Node {
         members: Option<Vec<String>>,
         room_name: &str,
         room_creator: &str,
+        reply_to: Option<ReplyRef>,
+        allow_empty: bool,
     ) -> Result<(String, u64)> {
         let msg_id = new_msg_id();
         let ts = now_ms();
@@ -889,6 +986,7 @@ impl Node {
             members,
             room_name: room_name.to_string(),
             room_creator: room_creator.to_string(),
+            reply_to,
         };
         let senders: Vec<mpsc::Sender<Frame>> = {
             let conns = self.0.conns.lock().unwrap();
@@ -902,7 +1000,7 @@ impl Node {
                     .collect()
             }
         };
-        if senders.is_empty() {
+        if senders.is_empty() && !allow_empty {
             bail!("belum ada koneksi ke tujuan — peer belum ketemu atau belum connect");
         }
         for tx in senders {
@@ -1279,6 +1377,7 @@ impl Node {
             tracing::debug!("koneksi lama ke {pid} diganti yang baru");
         }
         self.0.connecting.lock().unwrap().remove(&pid);
+        self.emit(Event::PeerConnected(pid.clone()));
 
         // `wr` (WriteHalf) dipindah ke task penulis; `rd` tetap di sini.
         let writer = tokio::spawn(async move {
@@ -1343,6 +1442,7 @@ impl Node {
         match &f {
             Frame::Profile { id, .. } if id.as_str() != conn_peer => return Ok(()),
             Frame::Text { from, .. } if from.as_str() != conn_peer => return Ok(()),
+            Frame::Reaction { from, .. } if from.as_str() != conn_peer => return Ok(()),
             Frame::Typing { from, .. } if from.as_str() != conn_peer => return Ok(()),
             Frame::Read { from, .. } if from.as_str() != conn_peer => return Ok(()),
             Frame::Presence { id, .. } if id.as_str() != conn_peer => return Ok(()),
@@ -1380,6 +1480,7 @@ impl Node {
                 members,
                 room_name,
                 room_creator,
+                reply_to,
             } => {
                 let for_me = to == BROADCAST
                     || to == self.0.id
@@ -1389,7 +1490,17 @@ impl Node {
                             .map(|m| m.iter().any(|x| x == &self.0.id))
                             .unwrap_or(false));
                 if !for_me {
-                    let _ = (id, from, from_name, ts, body, members, room_name, room_creator);
+                    let _ = (
+                        id,
+                        from,
+                        from_name,
+                        ts,
+                        body,
+                        members,
+                        room_name,
+                        room_creator,
+                        reply_to,
+                    );
                     return Ok(());
                 }
                 // Blokir senyap: ACK tetap dikirim supaya pengirim melihat
@@ -1428,11 +1539,48 @@ impl Node {
                     members,
                     room_name,
                     room_creator,
+                    reply_to,
                 });
                 let ack = Frame::Ack { id, ts: now_ms() };
                 if let Some(tx) = self.0.conns.lock().unwrap().get(&from).cloned() {
                     let _ = tx.try_send(ack);
                 }
+            }
+            Frame::Reaction {
+                message_id,
+                from,
+                to,
+                emoji,
+                add,
+                members,
+                ts: _,
+            } => {
+                let for_me = to == self.0.id
+                    || (is_room(&to)
+                        && members
+                            .as_ref()
+                            .map(|m| m.iter().any(|x| x == &self.0.id))
+                            .unwrap_or(false));
+                if !for_me || self.is_blocked(&from) {
+                    return Ok(());
+                }
+                let from_name = {
+                    let peers = self.0.peers.lock().unwrap();
+                    peers
+                        .get(&from)
+                        .map(|p| p.name.clone())
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or_else(|| from.clone())
+                };
+                let thread_id = if is_room(&to) { to } else { from.clone() };
+                self.emit(Event::Reaction {
+                    message_id,
+                    thread_id,
+                    from,
+                    from_name,
+                    emoji,
+                    add,
+                });
             }
             Frame::GroupUpdate {
                 room_id,
@@ -1754,6 +1902,7 @@ mod tests {
             members: None,
             room_name: String::new(),
             room_creator: String::new(),
+            reply_to: None,
         };
         b.handle_frame(spoof, "attacker00000000").await.unwrap();
         assert!(
@@ -1773,6 +1922,7 @@ mod tests {
             members: None,
             room_name: String::new(),
             room_creator: String::new(),
+            reply_to: None,
         };
         b.handle_frame(asli, "attacker00000000").await.unwrap();
         match tokio::time::timeout(std::time::Duration::from_secs(1), ev.recv())

@@ -6,7 +6,9 @@
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, sync::Mutex};
+use std::{collections::HashMap, path::Path, sync::Mutex};
+
+use crate::proto::ReplyRef;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS messages (
@@ -18,7 +20,8 @@ CREATE TABLE IF NOT EXISTS messages (
     ts         INTEGER NOT NULL,
     mine       INTEGER NOT NULL DEFAULT 0,
     delivered  INTEGER NOT NULL DEFAULT 0,
-    read       INTEGER NOT NULL DEFAULT 0
+    read       INTEGER NOT NULL DEFAULT 0,
+    reply_json TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS messages_thread_ts ON messages(thread_id, ts);
 
@@ -48,6 +51,15 @@ CREATE TABLE IF NOT EXISTS attachments (
     sha256    TEXT NOT NULL,
     mime      TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS reactions (
+    msg_id    TEXT NOT NULL,
+    from_id   TEXT NOT NULL,
+    from_name TEXT NOT NULL,
+    emoji     TEXT NOT NULL,
+    PRIMARY KEY (msg_id, from_id, emoji)
+);
+CREATE INDEX IF NOT EXISTS reactions_msg ON reactions(msg_id);
 "#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +78,19 @@ pub struct StoredMessage {
     /// Lampiran (kalau ada). Tidak disimpan di tabel messages, di-join dari `attachments`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment: Option<Attachment>,
+    /// Pesan yang dikutip (kalau ini balasan).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<ReplyRef>,
+    /// Reaksi emoji yang tersimpan untuk pesan ini.
+    #[serde(default)]
+    pub reactions: Vec<Reaction>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Reaction {
+    pub emoji: String,
+    pub from_id: String,
+    pub from_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -113,6 +138,11 @@ impl Store {
         // Migrasi ringan: DB lama belum punya kolom `read`. ALTER TABLE gagal kalau
         // kolom sudah ada, jadi error-nya sengaja diabaikan.
         let _ = db.execute("ALTER TABLE messages ADD COLUMN read INTEGER NOT NULL DEFAULT 0", []);
+        // DB lama belum punya data kutipan (reply).
+        let _ = db.execute(
+            "ALTER TABLE messages ADD COLUMN reply_json TEXT NOT NULL DEFAULT ''",
+            [],
+        );
         // DB lama (<= 0.3.3) belum punya kolom creator untuk grup.
         let _ = db.execute("ALTER TABLE threads ADD COLUMN creator TEXT NOT NULL DEFAULT ''", []);
         Ok(Self { db: Mutex::new(db) })
@@ -136,9 +166,14 @@ impl Store {
                 params![m.id, a.name, a.size as i64, a.path, a.sha256, a.mime],
             )?;
         }
+        let reply_json = match &m.reply_to {
+            Some(r) => serde_json::to_string(r)?,
+            None => String::new(),
+        };
         db.execute(
-            "INSERT OR REPLACE INTO messages (id,thread_id,from_id,from_name,body,ts,mine,delivered,read)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            "INSERT OR REPLACE INTO messages
+               (id,thread_id,from_id,from_name,body,ts,mine,delivered,read,reply_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![
                 m.id,
                 m.thread_id,
@@ -148,7 +183,8 @@ impl Store {
                 m.ts as i64,
                 m.mine as i64,
                 m.delivered as i64,
-                m.read as i64
+                m.read as i64,
+                reply_json
             ],
         )?;
         // thread ikut ter-update (preview + waktu terakhir)
@@ -226,7 +262,7 @@ impl Store {
         let db = self.db.lock().unwrap();
         let mut st = db.prepare(
             "SELECT m.id,m.thread_id,m.from_id,m.from_name,m.body,m.ts,m.mine,m.delivered,m.read,
-                    a.file_name,a.file_size,a.file_path,a.sha256,a.mime
+                    a.file_name,a.file_size,a.file_path,a.sha256,a.mime,m.reply_json
              FROM messages m LEFT JOIN attachments a ON a.msg_id = m.id
              WHERE m.thread_id=?1 ORDER BY m.ts DESC LIMIT ?2",
         )?;
@@ -242,6 +278,12 @@ impl Store {
                 }),
                 None => None,
             };
+            let reply_json: String = r.get(14)?;
+            let reply_to = if reply_json.is_empty() {
+                None
+            } else {
+                serde_json::from_str::<ReplyRef>(&reply_json).ok()
+            };
             Ok(StoredMessage {
                 id: r.get(0)?,
                 thread_id: r.get(1)?,
@@ -253,6 +295,8 @@ impl Store {
                 delivered: r.get::<_, i64>(7)? != 0,
                 read: r.get::<_, i64>(8)? != 0,
                 attachment,
+                reply_to,
+                reactions: Vec::new(),
             })
         })?;
         let mut out = Vec::new();
@@ -260,7 +304,136 @@ impl Store {
             out.push(r?);
         }
         out.reverse(); // kronologis
+
+        let mut rmap: HashMap<String, Vec<Reaction>> = HashMap::new();
+        {
+            let mut st2 = db.prepare(
+                "SELECT msg_id,emoji,from_id,from_name FROM reactions
+                 WHERE msg_id IN (SELECT id FROM messages WHERE thread_id=?1)",
+            )?;
+            let rrows = st2.query_map(params![thread_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    Reaction {
+                        emoji: r.get(1)?,
+                        from_id: r.get(2)?,
+                        from_name: r.get(3)?,
+                    },
+                ))
+            })?;
+            for row in rrows {
+                let (msg_id, reaction) = row?;
+                rmap.entry(msg_id).or_default().push(reaction);
+            }
+        }
+        for m in &mut out {
+            m.reactions = rmap.remove(&m.id).unwrap_or_default();
+        }
         Ok(out)
+    }
+
+    /// Semua reaksi untuk thread ini. Dipakai untuk menyusul peer yang
+    /// sebelumnya offline saat mereka connect lagi.
+    pub fn thread_reactions(&self, thread_id: &str) -> Result<Vec<(String, Reaction)>> {
+        let db = self.db.lock().unwrap();
+        let mut st = db.prepare(
+            "SELECT msg_id,emoji,from_id,from_name FROM reactions
+             WHERE msg_id IN (SELECT id FROM messages WHERE thread_id=?1)",
+        )?;
+        let rows = st.query_map(params![thread_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                Reaction {
+                    emoji: r.get(1)?,
+                    from_id: r.get(2)?,
+                    from_name: r.get(3)?,
+                },
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Tambah/hapus satu reaksi. Mengembalikan `false` kalau pesannya tidak ada.
+    pub fn set_reaction(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+        from_id: &str,
+        from_name: &str,
+        emoji: &str,
+        add: bool,
+    ) -> Result<bool> {
+        let db = self.db.lock().unwrap();
+        let exists: Option<i64> = db
+            .query_row(
+                "SELECT 1 FROM messages WHERE id=?1 AND thread_id=?2",
+                params![message_id, thread_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        if add {
+            db.execute(
+                "INSERT OR REPLACE INTO reactions (msg_id,from_id,from_name,emoji)
+                 VALUES (?1,?2,?3,?4)",
+                params![message_id, from_id, from_name, emoji],
+            )?;
+        } else {
+            db.execute(
+                "DELETE FROM reactions WHERE msg_id=?1 AND from_id=?2 AND emoji=?3",
+                params![message_id, from_id, emoji],
+            )?;
+        }
+        Ok(true)
+    }
+
+    /// Toggle reaksi user sendiri. `None` = pesan tidak ditemukan.
+    pub fn toggle_reaction(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+        from_id: &str,
+        from_name: &str,
+        emoji: &str,
+    ) -> Result<Option<bool>> {
+        let db = self.db.lock().unwrap();
+        let exists: Option<i64> = db
+            .query_row(
+                "SELECT 1 FROM messages WHERE id=?1 AND thread_id=?2",
+                params![message_id, thread_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(None);
+        }
+        let has: Option<i64> = db
+            .query_row(
+                "SELECT 1 FROM reactions WHERE msg_id=?1 AND from_id=?2 AND emoji=?3",
+                params![message_id, from_id, emoji],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if has.is_some() {
+            db.execute(
+                "DELETE FROM reactions WHERE msg_id=?1 AND from_id=?2 AND emoji=?3",
+                params![message_id, from_id, emoji],
+            )?;
+            Ok(Some(false))
+        } else {
+            db.execute(
+                "INSERT OR REPLACE INTO reactions (msg_id,from_id,from_name,emoji)
+                 VALUES (?1,?2,?3,?4)",
+                params![message_id, from_id, from_name, emoji],
+            )?;
+            Ok(Some(true))
+        }
     }
 
     /// Tambah counter unread (pesan masuk saat thread tidak dibuka).
@@ -350,6 +523,10 @@ impl Store {
                 "DELETE FROM attachments WHERE msg_id IN (SELECT id FROM messages WHERE thread_id=?1)",
                 params![thread_id],
             )?;
+            db.execute(
+                "DELETE FROM reactions WHERE msg_id IN (SELECT id FROM messages WHERE thread_id=?1)",
+                params![thread_id],
+            )?;
             db.execute("DELETE FROM messages WHERE thread_id=?1", params![thread_id])?;
             db.execute(
                 "UPDATE threads SET preview='', unread=0, manual_unread=0 WHERE id=?1",
@@ -374,6 +551,10 @@ impl Store {
         let db = self.db.lock().unwrap();
         db.execute(
             "DELETE FROM attachments WHERE msg_id IN (SELECT id FROM messages WHERE thread_id=?1)",
+            params![thread_id],
+        )?;
+        db.execute(
+            "DELETE FROM reactions WHERE msg_id IN (SELECT id FROM messages WHERE thread_id=?1)",
             params![thread_id],
         )?;
         db.execute("DELETE FROM messages WHERE thread_id=?1", params![thread_id])?;
@@ -424,6 +605,8 @@ mod tests {
             delivered: false,
             read: false,
             attachment: None,
+            reply_to: None,
+            reactions: Vec::new(),
         }
     }
 
@@ -450,6 +633,46 @@ mod tests {
         let t = s.thread("p1").unwrap().unwrap();
         assert_eq!(t.preview, "hai juga");
         assert_eq!(t.last_ts, 20);
+    }
+
+    #[test]
+    fn reaction_dan_reply_tersimpan() {
+        let s = Store::open_in_memory().unwrap();
+        s.ensure_thread(&Thread {
+            id: "pr".into(),
+            kind: "dm".into(),
+            name: "peer".into(),
+            members: vec!["pr".into()],
+            creator: String::new(),
+            last_ts: 0,
+            unread: 0,
+            manual_unread: false,
+            preview: String::new(),
+        })
+        .unwrap();
+
+        let mut m = msg("rm1", "pr", 10, true, "halo");
+        m.reply_to = Some(ReplyRef {
+            id: "asal".into(),
+            from_name: "Budi".into(),
+            body: "pesan asal".into(),
+        });
+        s.save_message(&m).unwrap();
+        let got = s.messages("pr", 10).unwrap();
+        assert_eq!(got[0].reply_to.as_ref().unwrap().body, "pesan asal");
+
+        assert_eq!(
+            s.toggle_reaction("pr", "rm1", "me", "Aku", "👍").unwrap(),
+            Some(true)
+        );
+        let got = s.messages("pr", 10).unwrap();
+        assert_eq!(got[0].reactions.len(), 1);
+        assert_eq!(got[0].reactions[0].emoji, "👍");
+        assert_eq!(
+            s.toggle_reaction("pr", "rm1", "me", "Aku", "👍").unwrap(),
+            Some(false)
+        );
+        assert!(s.messages("pr", 10).unwrap()[0].reactions.is_empty());
     }
 
     #[test]

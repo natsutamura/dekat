@@ -75,6 +75,15 @@ pub struct Announce {
     pub ts: u64,
 }
 
+/// Kutipan pesan yang dibalas. Disimpan apa adanya supaya tetap kelihatan
+/// walau pesan aslinya sudah dihapus dari perangkat ini.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReplyRef {
+    pub id: String,
+    pub from_name: String,
+    pub body: String,
+}
+
 /// Frame yang mengalir di koneksi TCP.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -142,6 +151,20 @@ pub enum Frame {
         /// Node id pembuat grup (admin). Kosong untuk grup lama / DM.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         room_creator: String,
+        /// Pesan yang dikutip (kalau ini balasan).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<ReplyRef>,
+    },
+    /// Reaksi emoji untuk satu pesan. `to` sama seperti Text.
+    Reaction {
+        message_id: String,
+        from: String,
+        to: String,
+        emoji: String,
+        add: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        members: Option<Vec<String>>,
+        ts: u64,
     },
     /// Perubahan keanggotaan/nama grup oleh admin.
     GroupUpdate {
@@ -387,6 +410,7 @@ mod tests {
             members: None,
             room_name: String::new(),
             room_creator: String::new(),
+            reply_to: None,
         };
         let j = serde_json::to_string(&f).unwrap();
         assert!(j.contains("\"t\":\"text\""), "{j}");

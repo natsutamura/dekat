@@ -11,6 +11,7 @@ const S = {
   blocked: [],
   messages: new Map(),
   active: null,
+  replyTo: null,
   settings: { theme: "light", accent: "#0b84ff", bubble_in: "", bubble_out: "", radius: 18, scale: 1 },
   typing: new Map(),
   filter: "",
@@ -513,8 +514,21 @@ function tickHtml(m) {
 
 function bubbleRow(m, cont, showSender, group) {
   const row = h("div", "row" + (m.mine ? " me" : "") + (cont ? " cont" : ""));
+  row.dataset.msg = m.id;
+  row.oncontextmenu = (e) => {
+    e.preventDefault();
+    showMessageMenu(e, m);
+  };
   const stack = h("div", "stack");
   if (showSender && !m.mine && group && !cont) stack.appendChild(h("div", "sender", m.from_name));
+
+  if (m.reply_to) {
+    const q = h("div", "reply-quote");
+    q.appendChild(h("div", "reply-quote-name", m.reply_to.from_name || "Pesan"));
+    q.appendChild(h("div", "reply-quote-text", (m.reply_to.body || "").slice(0, 120)));
+    stack.appendChild(q);
+  }
+
   if (m.attachment) {
     stack.appendChild(isImageAttachment(m.attachment) ? imageCard(m) : fileCard(m));
   } else {
@@ -522,6 +536,25 @@ function bubbleRow(m, cont, showSender, group) {
     b.textContent = m.body;
     stack.appendChild(b);
   }
+
+  const reactions = m.reactions || [];
+  const groups = new Map();
+  for (const r of reactions) groups.set(r.emoji, (groups.get(r.emoji) || 0) + 1);
+  if (groups.size) {
+    const rrow = h("div", "reactions has");
+    for (const [emoji, count] of groups) {
+      const mine = reactions.some((r) => r.emoji === emoji && r.from_id === S.me.id);
+      const chip = h("button", "reaction-chip" + (mine ? " mine" : ""), `${emoji} ${count}`);
+      chip.title = mine ? "Hapus reaksi" : "Beri reaksi";
+      chip.onclick = (e) => {
+        e.stopPropagation();
+        toggleReaction(m, emoji);
+      };
+      rrow.appendChild(chip);
+    }
+    stack.appendChild(rrow);
+  }
+
   row.appendChild(stack);
   if (m.mine && !cont) {
     const meta = h("div", "meta");
@@ -595,7 +628,10 @@ async function refreshThreads() {
 async function openThread(id) {
   // Simpan draft chat sebelumnya, pulihkan draft chat tujuan.
   const prevId = S.active;
-  if (prevId && prevId !== id) S.drafts.set(prevId, $("input").value);
+  if (prevId && prevId !== id) {
+    S.drafts.set(prevId, $("input").value);
+    clearReply();
+  }
   S.active = id;
   await invoke("set_active", { threadId: id });
   const msgs = await invoke("messages", { threadId: id, limit: 500 });
@@ -633,12 +669,14 @@ async function sendMessage() {
   if (isBlocked(S.active)) {
     return toast("Kontak diblokir", "Buka blokir dulu untuk mengirim pesan");
   }
+  const replyTo = S.replyTo;
   input.value = "";
   S.drafts.delete(S.active);
   autosize();
   updateSendState();
   try {
-    await invoke("send", { threadId: S.active, body });
+    await invoke("send", { threadId: S.active, body, replyTo });
+    if (replyTo) clearReply();
   } catch (err) {
     toast("Gagal kirim", String(err));
   }
@@ -653,6 +691,45 @@ function autosize() {
   const i = $("input");
   i.style.height = "auto";
   i.style.height = Math.min(110, i.scrollHeight) + "px";
+}
+
+let autoIdle = false;
+let idleTimer = null;
+let lastActivityAt = 0;
+const IDLE_MS = 5 * 60 * 1000;
+
+function scheduleAutoIdle() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    if (!S.me || S.me.status !== "online") return;
+    autoIdle = true;
+    S.me.status = "idle";
+    renderMe();
+    invoke("set_status", { status: "idle" }).catch(() => {});
+  }, IDLE_MS);
+}
+
+function markActivity() {
+  const now = Date.now();
+  if (now - lastActivityAt < 1000) return;
+  lastActivityAt = now;
+  if (autoIdle && S.me) {
+    autoIdle = false;
+    S.me.status = "online";
+    renderMe();
+    invoke("set_status", { status: "online" }).catch(() => {});
+  }
+  scheduleAutoIdle();
+}
+
+function setManualStatus(status) {
+  autoIdle = false;
+  if (S.me) {
+    S.me.status = status;
+    renderMe();
+  }
+  invoke("set_status", { status }).catch(() => {});
+  scheduleAutoIdle();
 }
 
 let typingTimer = null;
@@ -713,6 +790,62 @@ function showMenu(x, y, items) {
   m.style.left = Math.min(x, window.innerWidth - 210) + "px";
   m.style.top = Math.min(y, window.innerHeight - items.length * 36 - 12) + "px";
   m.hidden = false;
+}
+
+function replyPreview(m) {
+  if (m.attachment) return "📎 " + m.attachment.name;
+  return (m.body || "").slice(0, 120);
+}
+
+function setReplyTo(m) {
+  const name = m.mine ? (S.me.name || "Kamu") : (m.from_name || "Pesan");
+  S.replyTo = { id: m.id, from_name: name, body: replyPreview(m) };
+  $("reply-bar-name").textContent = "Membalas " + name;
+  $("reply-bar-text").textContent = S.replyTo.body;
+  $("reply-bar").hidden = false;
+  $("input").focus();
+}
+
+function clearReply() {
+  S.replyTo = null;
+  const bar = $("reply-bar");
+  if (bar) bar.hidden = true;
+}
+
+function showMessageMenu(e, m) {
+  const menu = $("ctx-menu");
+  menu.innerHTML = "";
+  const emojis = h("div", "ctx-emojis");
+  ["👍", "❤️", "😂", "😮", "😢", "🙏"].forEach((emoji) => {
+    const mine = (m.reactions || []).some(
+      (r) => r.emoji === emoji && r.from_id === S.me.id
+    );
+    const b = h("button", "ctx-emoji" + (mine ? " on" : ""), emoji);
+    b.onclick = () => {
+      menu.hidden = true;
+      toggleReaction(m, emoji);
+    };
+    emojis.appendChild(b);
+  });
+  menu.appendChild(emojis);
+  for (const it of [{ label: "Balas", run: () => setReplyTo(m) }]) {
+    const b = h("button", it.danger ? "danger" : "", it.label);
+    b.onclick = () => { menu.hidden = true; it.run(); };
+    menu.appendChild(b);
+  }
+  menu.style.left = Math.min(e.clientX, window.innerWidth - 220) + "px";
+  menu.style.top = Math.min(e.clientY, window.innerHeight - 170) + "px";
+  menu.hidden = false;
+}
+
+async function toggleReaction(m, emoji) {
+  const threadId = m.thread_id || S.active;
+  if (!threadId) return;
+  try {
+    await invoke("toggle_reaction", { threadId, messageId: m.id, emoji });
+  } catch (err) {
+    toast("Gagal memberi reaksi", String(err));
+  }
 }
 
 /**
@@ -1359,6 +1492,26 @@ async function wireEvents() {
     });
   });
 
+  await listen("lc://reaction", ({ payload }) => {
+    const arr = S.messages.get(payload.threadId) || [];
+    const m = arr.find((x) => x.id === payload.messageId);
+    if (!m) return;
+    m.reactions = m.reactions || [];
+    const i = m.reactions.findIndex(
+      (r) => r.from_id === payload.from && r.emoji === payload.emoji
+    );
+    if (payload.add && i < 0) {
+      m.reactions.push({
+        emoji: payload.emoji,
+        from_id: payload.from,
+        from_name: payload.fromName || "",
+      });
+    } else if (!payload.add && i >= 0) {
+      m.reactions.splice(i, 1);
+    }
+    if (S.active === payload.threadId) renderMessages();
+  });
+
   await listen("lc://typing", ({ payload }) => {
     const key = payload.threadId;
     if (payload.on) {
@@ -1383,8 +1536,10 @@ async function wireEvents() {
   // Status diubah dari menu tray (Show / Set status / Exit).
   await listen("lc://my-status", ({ payload }) => {
     if (!S.me || !payload || !payload.status) return;
+    autoIdle = false;
     S.me.status = payload.status;
     renderMe();
+    scheduleAutoIdle();
   });
 
   // admin mengubah nama/anggota grup
@@ -1511,11 +1666,73 @@ async function boot() {
 
   // input & tombol
   const input = $("input");
-  input.addEventListener("input", () => { autosize(); updateSendState(); startTyping(); });
+
+  let mentionState = null;
+  const mentionPop = $("mention-pop");
+  const hideMentions = () => { mentionState = null; mentionPop.hidden = true; };
+  const maybeMentions = () => {
+    const t = S.threads.find((x) => x.id === S.active);
+    if (!t || t.kind !== "group") return hideMentions();
+    const pos = input.selectionStart == null ? input.value.length : input.selectionStart;
+    const before = input.value.slice(0, pos);
+    const m = before.match(/@([^@\s]*)$/);
+    if (!m) return hideMentions();
+    const q = m[1].toLowerCase();
+    const members = t.members
+      .filter((id) => id !== S.me.id)
+      .map((id) => {
+        const p = S.peers.find((x) => x.id === id);
+        return { id, name: p ? p.name : String(id).slice(0, 6), online: !!(p && p.online) };
+      })
+      .filter((x) => x.name.toLowerCase().includes(q))
+      .slice(0, 6);
+    if (!members.length) return hideMentions();
+    mentionState = { start: pos - m[0].length, end: pos };
+    mentionPop.innerHTML = members
+      .map((x) => `<button class="mention-item" data-id="${escapeAttr(x.id)}">${escapeAttr(x.name)}<span class="sub">${x.online ? "online" : "offline"}</span></button>`)
+      .join("");
+    const r = input.getBoundingClientRect();
+    mentionPop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 220)) + "px";
+    mentionPop.style.top = Math.max(8, r.top - Math.min(210, members.length * 34 + 10) - 6) + "px";
+    mentionPop.hidden = false;
+  };
+  mentionPop.onclick = (e) => {
+    const b = e.target.closest("[data-id]");
+    if (!b || !mentionState) return;
+    const p = S.peers.find((x) => x.id === b.dataset.id);
+    if (!p) return hideMentions();
+    const before = input.value.slice(0, mentionState.start);
+    const after = input.value.slice(mentionState.end);
+    const text = "@" + p.name + " ";
+    input.value = before + text + after;
+    const caret = before.length + text.length;
+    input.setSelectionRange(caret, caret);
+    hideMentions();
+    input.focus();
+    autosize();
+    updateSendState();
+  };
+
+  input.addEventListener("input", () => { autosize(); updateSendState(); startTyping(); maybeMentions(); });
   input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") hideMentions();
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
   });
   $("btn-send").onclick = sendMessage;
+  $("reply-bar-x").onclick = clearReply;
+  $("messages").addEventListener("dblclick", (e) => {
+    if (!S.active) return;
+    if (e.target.closest(".reactions, .img-card, .file-card")) return;
+    const arr = S.messages.get(S.active) || [];
+    const row = e.target.closest(".row");
+    const m = row ? arr.find((x) => x.id === row.dataset.msg) : arr[arr.length - 1];
+    if (m) setReplyTo(m);
+  });
+
+  ["mousemove", "mousedown", "keydown", "wheel", "touchstart", "focus"].forEach((ev) =>
+    window.addEventListener(ev, markActivity, { passive: true })
+  );
+  scheduleAutoIdle();
   $("search").addEventListener("input", (e) => { S.filter = e.target.value; renderThreads(); renderPeers(); });
   $("btn-new").onclick = newChatModal;
   $("btn-settings").onclick = settingsModal;
@@ -1576,11 +1793,7 @@ async function boot() {
     const r = e.currentTarget.getBoundingClientRect();
     showMenu(r.left, r.bottom + 4, ["online", "idle", "dnd"].map((s) => ({
       label: STATUS_LABEL[s],
-      run: async () => {
-        await invoke("set_status", { status: s });
-        S.me.status = s;
-        renderMe();
-      },
+      run: () => setManualStatus(s),
     })));
   };
   $("status-btn").onclick = openStatusMenu;
@@ -1646,6 +1859,7 @@ async function boot() {
   document.addEventListener("mousedown", (e) => {
     if (!$("ctx-menu").hidden && !$("ctx-menu").contains(e.target)) $("ctx-menu").hidden = true;
     if (!pop.hidden && !pop.contains(e.target) && e.target.id !== "btn-emoji") pop.hidden = true;
+    if (!mentionPop.hidden && !mentionPop.contains(e.target)) hideMentions();
   });
   $("modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") closeModal(); });
 
