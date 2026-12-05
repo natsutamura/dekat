@@ -8,7 +8,7 @@ use dekat_core::{
 };
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State};
 
@@ -973,7 +973,7 @@ fn read_image(path: String) -> Result<String, String> {
     } else if bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         "image/webp"
     } else {
-        return Err("bukan gambar yang didukung (png/jpg/gif/webp)".into());
+        return Err("bukan gambar yang didukung (png/jpg/jfif/gif/webp)".into());
     };
     Ok(format!("data:{mime};base64,{}", B64.encode(&bytes)))
 }
@@ -1618,6 +1618,17 @@ fn show_main(app: &tauri::AppHandle) {
     }
 }
 
+/// Ubah status dari menu tray lalu beri tahu UI supaya pill status ikut berubah.
+fn set_status_from_tray(app: &tauri::AppHandle, status: Status) {
+    if let Some(st) = app.try_state::<AppState>() {
+        st.node.set_status(status);
+        let _ = app.emit(
+            "lc://my-status",
+            serde_json::json!({ "status": status.as_str() }),
+        );
+    }
+}
+
 /// Tampilkan jendela tanpa merebut fokus keyboard.
 #[cfg(windows)]
 fn show_window_no_activate(w: &tauri::WebviewWindow) {
@@ -2049,15 +2060,24 @@ fn main() {
             // X ditekan) atau keluar dari aplikasi. Tray dibuat opsional — kalau
             // gagal (mis. tidak ada host AppIndicator), app tetap harus jalan.
             let tray_result = (|| -> tauri::Result<()> {
-                let show_i = MenuItem::with_id(app, "show", "Buka Dekat", true, None::<&str>)?;
-                let quit_i = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
-                let tray_menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+                let show_i = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
+                let online_i = MenuItem::with_id(app, "status_online", "Online", true, None::<&str>)?;
+                let idle_i = MenuItem::with_id(app, "status_idle", "Idle", true, None::<&str>)?;
+                let dnd_i = MenuItem::with_id(app, "status_dnd", "Do Not Disturb", true, None::<&str>)?;
+                let status_menu =
+                    Submenu::with_items(app, "Set status", true, &[&online_i, &idle_i, &dnd_i])?;
+                let sep = PredefinedMenuItem::separator(app)?;
+                let quit_i = MenuItem::with_id(app, "quit", "Exit", true, None::<&str>)?;
+                let tray_menu = Menu::with_items(app, &[&show_i, &status_menu, &sep, &quit_i])?;
                 let mut tray_builder = TrayIconBuilder::with_id("main-tray")
                     .tooltip("Dekat")
                     .menu(&tray_menu)
                     .show_menu_on_left_click(false)
                     .on_menu_event(|app, event| match event.id.as_ref() {
                         "show" => show_main(app),
+                        "status_online" => set_status_from_tray(app, Status::Online),
+                        "status_idle" => set_status_from_tray(app, Status::Idle),
+                        "status_dnd" => set_status_from_tray(app, Status::Dnd),
                         "quit" => app.exit(0),
                         _ => {}
                     })

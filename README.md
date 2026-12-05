@@ -15,6 +15,17 @@ pairing QR, autostart, update langsung dari GitHub, installer Windows/Linux.
 
 Yang belum: video call, code signing (butuh sertifikat), Android.
 
+## Baru di v0.3.8
+
+- **Thumbnail `.jfif` / `.jpe`** — gambar JPEG dengan ekstensi tersebut sekarang tampil
+  inline seperti `.jpg`/`.png`, dan bisa diklik untuk lightbox.
+- **Outline drag-n-drop tidak nyangkut** — garis dashed di pinggir chat dibersihkan
+  setelah drop, termasuk fallback kalau event `drag-leave` tidak dikirim WebView2.
+- **Warna dot status akurat** — online hijau, idle oranye, DND merah, offline abu-abu.
+  Peer yang offline tidak lagi menampilkan dot hijau walau status terakhirnya online.
+- **Menu tray** — klik kanan icon tray: **Show**, **Set status** (Online / Idle / Do Not
+  Disturb), dan **Exit**. Klik kiri tetap memunculkan/memulihkan window.
+
 ## Baru di v0.3.7
 
 - **Blokir kontak** — klik kanan chat DM → **Blokir kontak** (atau menu ⋯ di header).
@@ -100,6 +111,8 @@ Kalau jaringan memblok multicast, tambahkan seed manual: `--seed 10.10.1.28:4123
 | Clear chat | ✅ klik kanan thread → hapus semua pesan |
 | Hapus percakapan | ✅ klik kanan thread → hapus thread dari perangkat ini (peer tetap di jaringan) |
 | Blokir kontak | ✅ senyap: pengirim tetap melihat “Terkirim”, pesan/file/panggilan dari kontak diblokir tidak masuk; unblock di Pengaturan |
+| Thumbnail gambar | ✅ png/jpg/jpeg/jfif/jpe/gif/webp tampil inline; klik untuk lightbox |
+| Menu tray | ✅ klik kanan: Show / Set status / Exit; klik kiri memunculkan window |
 | Mark read / unread | ✅ badge unread + tanda manual |
 | Typing indicator | ✅ (DM) |
 | Progress transfer file | ✅ |

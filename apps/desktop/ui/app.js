@@ -295,7 +295,7 @@ function renderPeers() {
     const row = h("div", "trow");
     row.appendChild(h("span", "tname", p.name));
     main.appendChild(row);
-    main.appendChild(h("div", "preview", (STATUS_LABEL[p.status] || "Online") + " · " + p.os));
+    main.appendChild(h("div", "preview", (p.online ? (STATUS_LABEL[p.status] || "Online") : "Offline") + " · " + p.os));
     li.appendChild(main);
     li.onclick = async () => {
       const t = await invoke("open_dm", { peerId: p.id });
@@ -378,8 +378,11 @@ function renderHeader() {
     const p = S.peers.find((x) => x.id === t.id);
     st.innerHTML = "";
     if (p) {
+      // Warna dot mengikuti status sebenarnya; peer offline tetap abu-abu
+      // walau status terakhirnya online/idle/dnd.
+      const dotStatus = p.online ? (p.status || "online") : "offline";
       const sq = h("span", "sq");
-      sq.style.background = `var(--${p.status === "dnd" ? "dnd" : p.status})`;
+      sq.style.background = `var(--${dotStatus})`;
       st.appendChild(sq);
       st.appendChild(h("span", "", p.online ? STATUS_LABEL[p.status] || "Online" : "Offline"));
     } else {
@@ -398,7 +401,7 @@ function humanSize(bytes) {
 
 function fileIcon(name) {
   const ext = (name.split(".").pop() || "").toLowerCase();
-  if (["png", "jpg", "jpeg", "gif", "webp", "heic"].includes(ext)) return "🖼";
+  if (["png", "jpg", "jpeg", "jfif", "jpe", "gif", "webp", "heic"].includes(ext)) return "🖼";
   if (["mp4", "mkv", "mov", "webm"].includes(ext)) return "🎬";
   if (["mp3", "wav", "flac", "ogg", "m4a"].includes(ext)) return "🎵";
   if (["pdf"].includes(ext)) return "📕";
@@ -417,7 +420,7 @@ const imgCache = new Map(); // path -> data URL (biar tidak baca disk berulang)
 function isImageAttachment(a) {
   if (!a || !a.path) return false;
   const ext = (a.name.split(".").pop() || "").toLowerCase();
-  return ["png", "jpg", "jpeg", "gif", "webp"].includes(ext);
+  return ["png", "jpg", "jpeg", "jfif", "jpe", "gif", "webp"].includes(ext);
 }
 
 function imageCard(m) {
@@ -1377,6 +1380,13 @@ async function wireEvents() {
     renderThreads();
   });
 
+  // Status diubah dari menu tray (Show / Set status / Exit).
+  await listen("lc://my-status", ({ payload }) => {
+    if (!S.me || !payload || !payload.status) return;
+    S.me.status = payload.status;
+    renderMe();
+  });
+
   // admin mengubah nama/anggota grup
   await listen("lc://group-updated", ({ payload }) => {
     const thread = payload.thread;
@@ -1453,7 +1463,15 @@ async function wireEvents() {
   });
 
   // drag & drop file dari OS → kirim ke thread aktif
+  const clearDragOver = () => {
+    const box = document.getElementById("messages");
+    if (box) box.classList.remove("drag-over");
+  };
+
   await listen("tauri://drag-drop", async (ev) => {
+    // drag-leave tidak selalu dikirim setelah drop (Windows/WebView2), jadi
+    // bersihkan outline dashed di sini juga.
+    clearDragOver();
     const paths = (ev.payload && ev.payload.paths) || [];
     if (!paths.length) return;
     if (!S.active) return toast("Pilih chat dulu", "Jatuhkan file setelah membuka percakapan");
@@ -1470,9 +1488,11 @@ async function wireEvents() {
   await listen("tauri://drag-enter", () => {
     document.getElementById("messages").classList.add("drag-over");
   });
-  await listen("tauri://drag-leave", () => {
-    document.getElementById("messages").classList.remove("drag-over");
-  });
+  await listen("tauri://drag-leave", clearDragOver);
+  // Fallback kalau event drag dari Tauri tidak lengkap.
+  window.addEventListener("drop", clearDragOver);
+  window.addEventListener("dragend", clearDragOver);
+  window.addEventListener("blur", clearDragOver);
 
   await listen("lc://warn", ({ payload }) => toast("Info", payload.message));
 }
