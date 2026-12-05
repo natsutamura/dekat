@@ -6,7 +6,7 @@
 # 15+ menit. Kalau kamu mau kompilasi sendiri, ganti source=() dengan repo git
 # dan isi build()/package() dengan `cargo build --release`.
 pkgname=dekat-bin
-pkgver=0.3.7
+pkgver=0.3.8
 pkgrel=1
 pkgdesc="Chat, kirim file, dan panggilan suara peer-to-peer di jaringan lokal (tanpa server)"
 arch=('x86_64')
@@ -24,7 +24,7 @@ conflicts=('dekat')
 options=('!strip')   # binary sudah di-strip oleh profil release
 
 source=("https://github.com/natsutamura/dekat/releases/download/v${pkgver}/dekat-${pkgver}-linux-x64.tar.gz")
-sha256sums=('d4cfa288d7e88d304fd05e93e26434d000654cd6e2004ce86f21b7fba74ab70c')
+sha256sums=('f3360d77cc1e5da5893aa4b6a17789cbc1cf0e14a336beeb74468068db014825')
 
 package() {
   install -Dm755 "${srcdir}/dekat-${pkgver}-linux-x64/usr/bin/dekat" \
