@@ -347,8 +347,11 @@ impl FileTransfer {
             return Ok(None);
         }
 
-        // selesai: flush, verifikasi sha256
+        // selesai: flush + sync ke disk, baru verifikasi sha256. Tanpa `sync_all`
+        // file bisa dibaca balik dari cache sebelum byte terakhir benar-benar
+        // tertulis, dan rename ke nama akhir menghasilkan file rusak.
         inb.file.flush()?;
+        inb.file.sync_all()?;
         let actual = hex::encode(inb.digest.clone().finalize());
         let inb = map.remove(msg_id).unwrap();
         self.incoming.lock().unwrap().remove(msg_id);

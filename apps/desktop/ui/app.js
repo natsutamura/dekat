@@ -11,30 +11,480 @@ const S = {
   blocked: [],
   messages: new Map(),
   active: null,
-  settings: { theme: "light", accent: "#0b84ff", bubble_in: "", bubble_out: "", radius: 18, scale: 1 },
+  replyTo: null,
+  settings: {
+    theme: "light",
+    accent: "#0b84ff",
+    bubble_in: "",
+    bubble_out: "",
+    radius: 18,
+    scale: 1,
+    sidebar: 300,
+    lang: "id",
+    home: true,
+  },
   typing: new Map(),
+  typingTimers: new Map(),
+  // Id pesan yang sudah pernah dirender: dasar animasi "pesan baru".
+  seen: new Set(),
   filter: "",
-  // Draft per percakapan (in-memory): ketikan belum terkirim tidak ikut pindah
-  // saat user membuka chat lain.
   drafts: new Map(),
 };
 
+/* ---------------- i18n ---------------- */
+const I18N = {
+  id: {
+    "app.tagline": "Chat, kirim file, dan telepon suara lewat WiFi/LAN. Tanpa server, tanpa akun.",
+    "nav.home": "Home (Esc)",
+    "nav.settings": "Pengaturan",
+    "nav.new": "Chat / grup baru",
+    "search": "Cari",
+    "section.chats": "Percakapan",
+    "section.peers": "Di jaringan ini",
+    "empty.pick": "Pilih percakapan di kiri",
+    "empty.lan": "Semua jalan di jaringan lokal, tanpa internet",
+    "empty.nomsg": "Belum ada pesan",
+    "empty.sayhi": "Sapa dulu, nanti balas",
+    "empty.search.none": "Tidak ada yang cocok",
+    "empty.chats.none": "Belum ada percakapan",
+    "empty.peers.all": "Semua peer sudah ada di percakapan",
+    "empty.peers.search": "Mencari peer di jaringan…",
+    "status.online": "Online",
+    "status.idle": "Idle",
+    "status.dnd": "Jangan Ganggu",
+    "status.offline": "Offline",
+    "chat.placeholder": "Pesan ke {name}",
+    "chat.placeholder.blocked": "Kontak diblokir — buka blokir untuk chat",
+    "chat.send": "Kirim (Enter)",
+    "chat.attach": "Lampirkan file",
+    "chat.emoji": "Emoji",
+    "chat.call": "Panggilan suara",
+    "chat.info": "Info percakapan",
+    "chat.reply": "Membalas {name}",
+    "chat.typing": "sedang mengetik…",
+    "chat.typing.name": "{name} sedang mengetik…",
+    "chat.members": "{n} anggota · {online} online",
+    "chat.broadcast": "Semua peer di jaringan",
+    "chat.blocked": "Diblokir",
+    "msg.reply": "Balas",
+    "msg.copy": "Salin teks",
+    "msg.deleteMe": "Hapus untuk saya",
+    "msg.deleteAll": "Hapus untuk semua",
+    "msg.sent": "Terkirim",
+    "msg.delivered": "Terkirim",
+    "msg.read": "Dibaca",
+    "msg.deletedMe": "Dihapus untuk saya",
+    "msg.deletedMe.sub": "Riwayat di perangkat lain tetap ada",
+    "msg.deletedAll": "Pesan dihapus untuk semua",
+    "msg.notFound": "Pesan tidak ditemukan",
+    "msg.maybeDeleted": "Mungkin sudah dihapus",
+    "msg.failDelete": "Gagal hapus pesan",
+    "msg.failReaction": "Gagal memberi reaksi",
+    "msg.failSend": "Gagal kirim",
+    "msg.removeReaction": "Hapus reaksi",
+    "msg.addReaction": "Beri reaksi",
+    "menu.read": "Tandai sudah dibaca",
+    "menu.unread": "Tandai belum dibaca",
+    "menu.block": "Blokir kontak",
+    "menu.unblock": "Buka blokir",
+    "menu.deleteChat": "Hapus percakapan…",
+    "menu.clearChat": "Bersihkan chat…",
+    "menu.editGroup": "Edit grup…",
+    "menu.threadInfo": "Info percakapan",
+    "blocked.title": "Kontak diblokir",
+    "blocked.empty": "Tidak ada kontak yang diblokir.",
+    "blocked.note": "Pesan dari kontak yang diblokir tetap terkirim dari sisi mereka, tetapi tidak masuk ke perangkat ini.",
+    "blocked.manage": "Kelola ({n})…",
+    "clear.title": "Bersihkan chat",
+    "clear.body": "Semua pesan di \"{name}\" akan dihapus dari perangkat ini. Pesan di perangkat lain tidak terpengaruh.",
+    "clear.ok": "Bersihkan",
+    "clear.files": "Hapus juga file lampiran dari disk",
+    "clear.done": "Chat dibersihkan",
+    "clear.filesN": "{n} file dihapus",
+    "clear.filesKeep": "File lampiran tetap disimpan",
+    "clear.fail": "Gagal membersihkan",
+    "delchat.title": "Hapus percakapan",
+    "delchat.body": "Percakapan dengan \"{name}\" akan dihapus dari perangkat ini. Perangkat lain tidak terpengaruh.",
+    "delchat.done": "Percakapan dihapus",
+    "delchat.fail": "Gagal hapus percakapan",
+    "btn.cancel": "Batal",
+    "btn.save": "Simpan",
+    "btn.close": "Tutup",
+    "btn.delete": "Hapus",
+    "btn.ok": "Oke",
+    "btn.continue": "Lanjut",
+    "block.on": "Kontak diblokir",
+    "block.off": "Blokir dibuka",
+    "block.fail": "Gagal",
+    "settings.title": "Pengaturan",
+    "settings.profile": "Profil",
+    "settings.general": "Umum",
+    "settings.appearance": "Tampilan",
+    "settings.beta": "Beta Testing",
+    "settings.about": "Tentang",
+    "settings.name": "Nama tampilan",
+    "settings.nameHint": "Nama ini yang dilihat peer lain — bukan nama PC.",
+    "settings.photo": "Pilih foto…",
+    "settings.photoClear": "Hapus foto",
+    "settings.saved": "Nama disimpan — peer lain langsung melihatnya.",
+    "settings.photoSaved": "Foto profil disimpan.",
+    "settings.photoCleared": "Foto profil dihapus, kembali ke inisial.",
+    "settings.fail": "Gagal: {e}",
+    "settings.language": "Bahasa",
+    "settings.startup": "Jalankan saat login",
+    "settings.startupHint": "Dekat otomatis terbuka saat Windows/Linux menyala.",
+    "settings.files": "File masuk",
+    "settings.filesOpen": "Buka folder…",
+    "settings.pairing": "Pairing",
+    "settings.pairingBtn": "Tambah peer lewat QR…",
+    "settings.theme": "Tema",
+    "settings.accent": "Aksen warna",
+    "settings.radius": "Sudut bubble",
+    "settings.scale": "Zoom teks chat",
+    "settings.scaleHint": "Ctrl + scroll, Ctrl + / Ctrl − , atau Ctrl 0 buat zoom cepat.",
+    "settings.sidebar": "Lebar sidebar",
+    "settings.version": "Versi",
+    "settings.check": "Cek update",
+    "settings.checkHint": "Periksa rilis baru langsung dari GitHub.",
+    "settings.upToDate": "Sudah versi terbaru (v{v}).",
+    "settings.updateAvailable": "Versi {v} tersedia.",
+    "settings.download": "Unduh & pasang {v}",
+    "settings.downloading": "Mengunduh…",
+    "settings.downloadingHint": "Mengunduh installer {v}…",
+    "settings.installStarted": "Installer dijalankan. Dekat akan ditutup lalu dipasang ulang.",
+    "settings.updateFail": "Gagal memasang update: {e}",
+    "settings.noAsset": "Versi {v} tersedia, tapi aset installer tidak ditemukan. Buka halaman rilis GitHub.",
+    "settings.checking": "Memeriksa…",
+    "settings.contacting": "Menghubungi GitHub…",
+    "settings.checkFail": "Gagal cek update: {e}",
+    "settings.instance": "Instance",
+    "settings.instanceHint": "Tambah instance untuk A/B test di PC ini (maks {max}). Instance tes punya profil sendiri (Test 2, Test 3, …).",
+    "settings.instanceOnlyMain": "Instance tes — jumlah instance diatur dari instance utama.",
+    "settings.instanceAdded": "Instance ditambah",
+    "settings.instanceClosed": "Instance ditutup",
+    "settings.instanceFail": "Gagal atur instance",
+    "settings.totalInstance": "Total {n} instance",
+    "home.newChat": "Chat baru",
+    "home.check": "Cek update",
+    "home.settings": "Pengaturan",
+    "new.title": "Chat / grup baru",
+    "new.hint": "Centang 1 orang untuk chat pribadi, 2+ untuk grup.",
+    "new.groupName": "Nama grup",
+    "new.groupPlaceholder": "mis. Warkop",
+    "new.create": "Buat",
+    "new.noPeers": "Belum ada peer. Pastikan perangkat lain ada di WiFi/LAN yang sama dan aplikasinya terbuka.",
+    "new.exists": "sudah ada chat",
+    "editGroup.title": "Edit grup",
+    "editGroup.name": "Nama grup",
+    "editGroup.members": "Anggota",
+    "editGroup.adminHint": "Kamu pembuat grup — centang untuk menambah, hapus centang untuk mengeluarkan, lalu Simpan.",
+    "editGroup.memberHint": "Hanya pembuat grup yang bisa mengubah anggota.",
+    "editGroup.leave": "Keluar grup",
+    "editGroup.delete": "Hapus grup",
+    "editGroup.creator": "pembuat grup",
+    "editGroup.notMember": "bukan anggota",
+    "editGroup.saved": "Grup disimpan",
+    "editGroup.saveFail": "Gagal simpan grup",
+    "editGroup.delTitle": "Hapus grup",
+    "editGroup.delBody": "Grup \"{name}\" akan dihapus untuk semua anggota yang sedang online.",
+    "editGroup.delDone": "Grup dihapus",
+    "editGroup.delFail": "Gagal hapus grup",
+    "editGroup.leaveTitle": "Keluar grup",
+    "editGroup.leaveBody": "Kamu akan keluar dari \"{name}\". Riwayat grup di perangkat ini ikut dihapus.",
+    "editGroup.leaveBtn": "Keluar",
+    "editGroup.leaveDone": "Keluar grup",
+    "editGroup.leaveFail": "Gagal keluar grup",
+    "editGroup.photoPick": "Pilih foto…",
+    "editGroup.photoClear": "Hapus foto",
+    "pair.title": "Pairing",
+    "pair.hint": "Tunjukkan QR ini ke perangkat lain, atau tempel kode dari mereka.",
+    "pair.code": "Kode perangkat lain",
+    "pair.same": "Keduanya harus di WiFi/LAN yang sama.",
+    "pair.copy": "Salin kodeku",
+    "pair.connect": "Sambungkan",
+    "pair.copied": "Kode disalin: {uri}",
+    "pair.connecting": "Menyambungkan…",
+    "pair.connected": "Tersambung ke {addr}",
+    "pair.fail": "Gagal: {e}",
+    "pair.failQr": "Gagal buat QR",
+    "call.pick": "Pilih chat dulu",
+    "call.needChat": "Panggilan butuh percakapan aktif",
+    "call.blocked": "Kontak diblokir",
+    "call.blockedHint": "Buka blokir dulu untuk menelepon",
+    "call.none": "Tidak ada yang online",
+    "call.noneHint": "Peer harus online untuk dipanggil",
+    "file.sendFail": "Gagal kirim file",
+    "file.dropHint": "Jatuhkan file setelah membuka percakapan",
+    "file.dmOnly": "Belum bisa",
+    "file.dmOnlyHint": "Kirim file untuk sementara hanya di chat pribadi",
+    "file.failed": "Transfer gagal",
+    "file.notReady": "File belum siap",
+    "file.notReadyHint": "Masih menunggu pengiriman selesai",
+    "file.waiting": "menunggu…",
+    "file.open": "Buka",
+    "file.openFail": "Gagal buka file",
+    "file.imgFail": "gambar tidak bisa ditampilkan",
+    "file.loading": "memuat gambar…",
+    "info.type": "Jenis",
+    "info.id": "Id",
+    "info.members": "Anggota",
+    "info.hint": "Zoom: Ctrl + scroll / Ctrl +/-. Window bisa di-resize.",
+    "toast.startupOn": "Dekat akan terbuka otomatis saat login.",
+    "toast.startupOff": "Autostart dimatikan.",
+    "toast.startupFail": "Gagal atur autostart",
+    "toast.info": "Info",
+    "toast.newMsg": "pesan baru",
+    "toast.fileIn": "mengirim {name}",
+    "toast.groupUpdated": "Grup diperbarui",
+    "toast.groupRemoved": "Dikeluarkan dari grup",
+    "toast.groupRemovedHint": "Kamu tidak lagi menjadi anggota grup ini.",
+    "toast.groupDeleted": "Grup dihapus",
+    "toast.groupDeletedHint": "Pembuat grup menghapus grup ini.",
+    "toast.pickChat": "Pilih chat dulu",
+    "toast.attachNeed": "Lampiran butuh percakapan aktif",
+  },
+  en: {
+    "app.tagline": "Chat, share files, and call over WiFi/LAN. No server, no account.",
+    "nav.home": "Home (Esc)",
+    "nav.settings": "Settings",
+    "nav.new": "New chat / group",
+    "search": "Search",
+    "section.chats": "Chats",
+    "section.peers": "On this network",
+    "empty.pick": "Pick a chat on the left",
+    "empty.lan": "Everything runs on your local network, no internet",
+    "empty.nomsg": "No messages yet",
+    "empty.sayhi": "Say hi first",
+    "empty.search.none": "Nothing matches",
+    "empty.chats.none": "No chats yet",
+    "empty.peers.all": "All peers already have a chat",
+    "empty.peers.search": "Looking for peers on the network…",
+    "status.online": "Online",
+    "status.idle": "Idle",
+    "status.dnd": "Do Not Disturb",
+    "status.offline": "Offline",
+    "chat.placeholder": "Message {name}",
+    "chat.placeholder.blocked": "Contact blocked — unblock to chat",
+    "chat.send": "Send (Enter)",
+    "chat.attach": "Attach file",
+    "chat.emoji": "Emoji",
+    "chat.call": "Voice call",
+    "chat.info": "Chat info",
+    "chat.reply": "Replying to {name}",
+    "chat.typing": "typing…",
+    "chat.typing.name": "{name} is typing…",
+    "chat.members": "{n} members · {online} online",
+    "chat.broadcast": "All peers on the network",
+    "chat.blocked": "Blocked",
+    "msg.reply": "Reply",
+    "msg.copy": "Copy text",
+    "msg.deleteMe": "Delete for me",
+    "msg.deleteAll": "Delete for everyone",
+    "msg.sent": "Sent",
+    "msg.delivered": "Delivered",
+    "msg.read": "Read",
+    "msg.deletedMe": "Deleted for me",
+    "msg.deletedMe.sub": "History on other devices is unchanged",
+    "msg.deletedAll": "Message deleted for everyone",
+    "msg.notFound": "Message not found",
+    "msg.maybeDeleted": "It may already be deleted",
+    "msg.failDelete": "Failed to delete message",
+    "msg.failReaction": "Failed to react",
+    "msg.failSend": "Failed to send",
+    "msg.removeReaction": "Remove reaction",
+    "msg.addReaction": "Add reaction",
+    "menu.read": "Mark as read",
+    "menu.unread": "Mark as unread",
+    "menu.block": "Block contact",
+    "menu.unblock": "Unblock",
+    "menu.deleteChat": "Delete chat…",
+    "menu.clearChat": "Clear chat…",
+    "menu.editGroup": "Edit group…",
+    "menu.threadInfo": "Chat info",
+    "blocked.title": "Blocked contacts",
+    "blocked.empty": "No blocked contacts.",
+    "blocked.note": "Messages from blocked contacts still send from their side, but never arrive on this device.",
+    "blocked.manage": "Manage ({n})…",
+    "clear.title": "Clear chat",
+    "clear.body": "All messages in \"{name}\" will be deleted from this device. Other devices are unaffected.",
+    "clear.ok": "Clear",
+    "clear.files": "Also delete attachment files from disk",
+    "clear.done": "Chat cleared",
+    "clear.filesN": "{n} files deleted",
+    "clear.filesKeep": "Attachment files are kept",
+    "clear.fail": "Failed to clear",
+    "delchat.title": "Delete chat",
+    "delchat.body": "The chat with \"{name}\" will be deleted from this device. Other devices are unaffected.",
+    "delchat.done": "Chat deleted",
+    "delchat.fail": "Failed to delete chat",
+    "btn.cancel": "Cancel",
+    "btn.save": "Save",
+    "btn.close": "Close",
+    "btn.delete": "Delete",
+    "btn.ok": "OK",
+    "btn.continue": "Continue",
+    "block.on": "Contact blocked",
+    "block.off": "Unblocked",
+    "block.fail": "Failed",
+    "settings.title": "Settings",
+    "settings.profile": "Profile",
+    "settings.general": "General",
+    "settings.appearance": "Appearance",
+    "settings.beta": "Beta Testing",
+    "settings.about": "About",
+    "settings.name": "Display name",
+    "settings.nameHint": "This is the name other peers see — not your PC name.",
+    "settings.photo": "Choose photo…",
+    "settings.photoClear": "Remove photo",
+    "settings.saved": "Name saved — peers see it right away.",
+    "settings.photoSaved": "Profile photo saved.",
+    "settings.photoCleared": "Profile photo removed, back to initials.",
+    "settings.fail": "Failed: {e}",
+    "settings.language": "Language",
+    "settings.startup": "Launch at login",
+    "settings.startupHint": "Dekat opens automatically when Windows/Linux starts.",
+    "settings.files": "Incoming files",
+    "settings.filesOpen": "Open folder…",
+    "settings.pairing": "Pairing",
+    "settings.pairingBtn": "Add peer via QR…",
+    "settings.theme": "Theme",
+    "settings.accent": "Accent color",
+    "settings.radius": "Bubble corners",
+    "settings.scale": "Chat text zoom",
+    "settings.scaleHint": "Ctrl + scroll, Ctrl + / Ctrl − , or Ctrl 0 for quick zoom.",
+    "settings.sidebar": "Sidebar width",
+    "settings.version": "Version",
+    "settings.check": "Check for updates",
+    "settings.checkHint": "Look for new releases on GitHub.",
+    "settings.upToDate": "You're on the latest version (v{v}).",
+    "settings.updateAvailable": "Version {v} is available.",
+    "settings.download": "Download & install {v}",
+    "settings.downloading": "Downloading…",
+    "settings.downloadingHint": "Downloading installer {v}…",
+    "settings.installStarted": "Installer launched. Dekat will close and reinstall.",
+    "settings.updateFail": "Failed to install update: {e}",
+    "settings.noAsset": "Version {v} exists, but no installer asset was found. Open the GitHub release page.",
+    "settings.checking": "Checking…",
+    "settings.contacting": "Contacting GitHub…",
+    "settings.checkFail": "Failed to check updates: {e}",
+    "settings.instance": "Instances",
+    "settings.instanceHint": "Add test instances for A/B testing on this PC (max {max}). Each test instance has its own profile (Test 2, Test 3, …).",
+    "settings.instanceOnlyMain": "Test instance — instance count is managed from the main instance.",
+    "settings.instanceAdded": "Instance added",
+    "settings.instanceClosed": "Instance closed",
+    "settings.instanceFail": "Failed to manage instance",
+    "settings.totalInstance": "{n} instances total",
+    "home.newChat": "New chat",
+    "home.check": "Check for updates",
+    "home.settings": "Settings",
+    "new.title": "New chat / group",
+    "new.hint": "Tick 1 person for a private chat, 2+ for a group.",
+    "new.groupName": "Group name",
+    "new.groupPlaceholder": "e.g. Coffee corner",
+    "new.create": "Create",
+    "new.noPeers": "No peers yet. Make sure another device is on the same WiFi/LAN and the app is open.",
+    "new.exists": "chat exists",
+    "editGroup.title": "Edit group",
+    "editGroup.name": "Group name",
+    "editGroup.members": "Members",
+    "editGroup.adminHint": "You created this group — tick to add, untick to remove, then Save.",
+    "editGroup.memberHint": "Only the group creator can change members.",
+    "editGroup.leave": "Leave group",
+    "editGroup.delete": "Delete group",
+    "editGroup.creator": "group creator",
+    "editGroup.notMember": "not a member",
+    "editGroup.saved": "Group saved",
+    "editGroup.saveFail": "Failed to save group",
+    "editGroup.delTitle": "Delete group",
+    "editGroup.delBody": "Group \"{name}\" will be deleted for all online members.",
+    "editGroup.delDone": "Group deleted",
+    "editGroup.delFail": "Failed to delete group",
+    "editGroup.leaveTitle": "Leave group",
+    "editGroup.leaveBody": "You will leave \"{name}\". The group history on this device will be deleted too.",
+    "editGroup.leaveBtn": "Leave",
+    "editGroup.leaveDone": "Left group",
+    "editGroup.leaveFail": "Failed to leave group",
+    "editGroup.photoPick": "Choose photo…",
+    "editGroup.photoClear": "Remove photo",
+    "pair.title": "Pairing",
+    "pair.hint": "Show this QR to another device, or paste their code.",
+    "pair.code": "Other device code",
+    "pair.same": "Both devices must be on the same WiFi/LAN.",
+    "pair.copy": "Copy my code",
+    "pair.connect": "Connect",
+    "pair.copied": "Code copied: {uri}",
+    "pair.connecting": "Connecting…",
+    "pair.connected": "Connected to {addr}",
+    "pair.fail": "Failed: {e}",
+    "pair.failQr": "Failed to create QR",
+    "call.pick": "Pick a chat first",
+    "call.needChat": "Calls need an active chat",
+    "call.blocked": "Contact blocked",
+    "call.blockedHint": "Unblock first to call",
+    "call.none": "No one is online",
+    "call.noneHint": "Peers must be online to call",
+    "file.sendFail": "Failed to send file",
+    "file.dropHint": "Drop files after opening a chat",
+    "file.dmOnly": "Not yet",
+    "file.dmOnlyHint": "File sending currently works in private chats only",
+    "file.failed": "Transfer failed",
+    "file.notReady": "File not ready",
+    "file.notReadyHint": "Still waiting for the transfer to finish",
+    "file.waiting": "waiting…",
+    "file.open": "Open",
+    "file.openFail": "Failed to open file",
+    "file.imgFail": "image can't be displayed",
+    "file.loading": "loading image…",
+    "info.type": "Type",
+    "info.id": "Id",
+    "info.members": "Members",
+    "info.hint": "Zoom: Ctrl + scroll / Ctrl +/-. The window is resizable.",
+    "toast.startupOn": "Dekat will open automatically at login.",
+    "toast.startupOff": "Autostart disabled.",
+    "toast.startupFail": "Failed to set autostart",
+    "toast.info": "Info",
+    "toast.newMsg": "new message",
+    "toast.fileIn": "is sending {name}",
+    "toast.groupUpdated": "Group updated",
+    "toast.groupRemoved": "Removed from group",
+    "toast.groupRemovedHint": "You are no longer a member of this group.",
+    "toast.groupDeleted": "Group deleted",
+    "toast.groupDeletedHint": "The group creator deleted this group.",
+    "toast.pickChat": "Pick a chat first",
+    "toast.attachNeed": "Attachments need an active chat",
+  },
+};
+
+/** Terjemahan dengan fallback ke Bahasa Indonesia, lalu ke key itu sendiri. */
+function tr(key, vars) {
+  const lang = (S.settings && S.settings.lang) || "id";
+  let s = (I18N[lang] && I18N[lang][key]) || I18N.id[key] || key;
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) s = s.split("{" + k + "}").join(String(v));
+  }
+  return s;
+}
+
 function baseTitle() { return "Dekat" + (S.me ? " — " + S.me.name : ""); }
 
-const STATUS_LABEL = { online: "Online", idle: "Idle", dnd: "Do Not Disturb" };
+const STATUS_LABEL = {
+  get online() { return tr("status.online"); },
+  get idle() { return tr("status.idle"); },
+  get dnd() { return tr("status.dnd"); },
+};
+
 /* Emoji per kategori, bukan satu baris panjang. Dipakai emoji picker. */
 const EMOJI_GROUPS = {
-  "Sering": ["😀","😂","🤣","😊","😍","😘","😎","🤔","😴","😭","😡","🥳","👍","👎","👏","🙏","💪","🤝","👀","🫡"],
-  "Wajah": ["😀","😃","😄","😁","😆","😅","🤣","😂","🙂","🙃","😉","😊","😇","🥰","😍","🤩","😘","😗","😚","😙","🥲","😋","😛","😜","🤪","😝","🤑","🤗","🤭","🫢","🤫","🤔","🫡","🤐","🤨","😐","😑","😶","🫥","😏","😒","🙄","😬","🤥","😌","😔","😪","🤤","😴","😷","🤒","🤕","🤢","🤮","🥵","🥶","😵","🤯","🤠","🥳","🥺","😢","😭","😱","😖","😣","😞","😓","😩","😫","🥱","😤","😡","😠","🤬","😈","👿","💀"],
-  "Tangan": ["👍","👎","👌","🤌","✌️","🤞","🫰","🤟","🤘","🤙","👈","👉","👆","👇","☝️","👋","🤚","🖐","✋","🖖","🫱","🫲","🫳","🫴","👏","🙌","🫶","👐","🤲","🤝","🙏","💪","🦾"],
-  "Hati": ["❤️","🧡","💛","💚","💙","💜","🖤","🤍","🤎","💔","❣️","💕","💞","💓","💗","💖","💘","💝","💟"],
-  "Alam": ["🔥","✨","⭐","🌟","💫","⚡","☀️","🌤","⛅","🌧","⛈","🌩","❄️","⛄","🌊","🌈","🌸","🌺","🌻","🌹","🍀","🌿","🍁","🌙","🌚","🌞","💧","🌍","🌏","🌕"],
-  "Makan": ["🍕","🍔","🍟","🌭","🍿","🧂","🥐","🍞","🥖","🧀","🥚","🍳","🥞","🍗","🍖","🍜","🍲","🍛","🍣","🍱","🍤","🍙","🍚","🍥","🥟","🍦","🍧","🍨","🍩","🍪","🎂","🍰","🧁","🍫","🍬","🍭","🍮","☕","🍵","🧋","🥤","🍺","🍻","🥂","🍷"],
-  "Aktivitas": ["⚽","🏀","🏈","⚾","🎾","🏐","🏉","🎱","🏓","🏸","🥊","🥋","🎯","🎳","🎮","🕹","🎲","🧩","🎨","🎬","🎤","🎧","🎼","🎹","🥁","🎸","🎺","🎻","🏆","🥇","🥈","🥉","🎉","🎊","🎈","🎁","🎃","🎄"],
-  "Simbol": ["✅","❌","❗","❓","⚠️","🚫","♻️","🔰","💯","🔔","🔕","📌","📍","🔗","📎","💡","🔍","🔒","🔓","🔑","📱","💻","⌨️","🖥","🖨","💾","📀","🎥","📷","📞","☎️","📢","📣","⏰","⌛","📅","📌","✂️","🗑","⚙️","🔧","🔨","🛠","🚗","🚕","🛵","🚲","✈️","🚀","🛸","🏠","🏢","🏫","🚪","🛏","🪑"],
-  "Hewan": ["🐶","🐱","🐭","🐹","🐰","🦊","🐻","🐼","🐨","🐯","🦁","🐮","🐷","🐸","🐵","🐔","🐧","🐦","🦆","🦉","🦇","🐺","🐗","🐴","🦄","🐝","🦋","🐌","🐞","🐢","🐍","🐙","🦑","🦀","🐠","🐟","🐬","🐳","🦈","🐊","🦖"],
+  "Sering": ["😀","😂","🤣","😊","😍","😘","😎","🤔","😴","😭","😡","🥳","👍","👎","👏","🙏","💪","🤝","👀"],
+  "Wajah": ["😀","😃","😄","😁","😆","😅","🤣","😂","🙂","🙃","😉","😊","😇","🥰","😍","🤩","😘","😗","😚","😙","🥲","😋","😛","😜","🤪","😝","🤑","🤗","🤭","🤫","🤔","🤐","🤨","😐","😑","😶","😏","😒","🙄","😬","🤥","😌","😔","😪","🤤","😴","😷","🤒","🤕","🤢","🤮","🥵","🥶","😵","🤯","🤠","🥳","🥺","😢","😭","😱","😖","😣","😞","😓","😩","😫","🥱","😤","😡","😠","😈","💀"],
+  "Tangan": ["👍","👎","👌","✌️","🤞","🤟","🤘","🤙","👈","👉","👆","👇","☝️","👋","🤚","✋","🖖","👏","🙌","👐","🤲","🤝","🙏","💪"],
+  "Hati": ["❤️","🧡","💛","💚","💙","💜","🖤","🤍","🤎","💔","❣️","💕","💞","💓","💗","💖","💘","💝"],
+  "Alam": ["🔥","✨","⭐","🌟","💫","⚡","☀️","⛅","🌧","⛈","🌩","❄️","⛄","🌊","🌈","🌸","🌺","🌻","🌹","🍀","🌿","🍁","🌙","🌞","💧","🌍","🌏","🌕"],
+  "Makan": ["🍕","🍔","🍟","🌭","🍿","🥐","🍞","🧀","🥚","🍳","🥞","🍗","🍜","🍲","🍛","🍣","🍱","🍤","🍙","🍚","🥟","🍦","🍧","🍨","🍩","🍪","🎂","🍰","🧁","🍫","🍬","🍭","☕","🍵","🧋","🥤","🍺","🍻","🥂","🍷"],
+  "Aktivitas": ["⚽","🏀","🏈","⚾","🎾","🏐","🏉","🎱","🏓","🏸","🥊","🎯","🎳","🎮","🎲","🧩","🎨","🎬","🎤","🎧","🎼","🎹","🥁","🎸","🎺","🎻","🏆","🥇","🥈","🥉","🎉","🎊","🎈","🎁"],
+  "Simbol": ["✅","❌","❗","❓","⚠️","🚫","♻️","💯","🔔","📌","📍","🔗","📎","💡","🔍","🔒","🔓","🔑","📱","💻","⌨️","💾","📷","📞","📢","📣","⏰","⌛","📅","✂️","🗑","⚙️","🔧","🔨","🚗","🚲","✈️","🚀","🏠","🏢","🚪"],
+  "Hewan": ["🐶","🐱","🐭","🐹","🐰","🦊","🐻","🐼","🐨","🐯","🦁","🐮","🐷","🐸","🐵","🐔","🐧","🐦","🦆","🦉","🐺","🐴","🦄","🐝","🦋","🐌","🐞","🐢","🐍","🐙","🦀","🐠","🐟","🐬","🐳","🦈","🐊"],
 };
-const EMOJIS = EMOJI_GROUPS["Sering"]; // dipakai kalau picker lama dipanggil
 
 /* ---------------- util ---------------- */
 function h(tag, cls, text) {
@@ -48,7 +498,6 @@ function initials(name) {
   if (!parts.length) return "?";
   return (parts[0][0] + (parts[1] ? parts[1][0] : "")).toUpperCase();
 }
-/** Escape untuk disisipkan ke atribut HTML (nama user berasal dari jaringan). */
 function escapeAttr(v) {
   return String(v == null ? "" : v)
     .replace(/&/g, "&amp;")
@@ -56,12 +505,8 @@ function escapeAttr(v) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 }
+const escapeHtml = escapeAttr;
 
-/**
- * Perkecil gambar ke kotak `max` px (rasio dipertahankan), hasil PNG data URL.
- * Dilakukan di klien supaya frame Profile tetap kecil — avatar 500 KB dikirim
- * ke setiap peer setiap kali berubah akan terasa di grup besar.
- */
 function downscaleImage(file, max) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
@@ -89,14 +534,10 @@ function downscaleImage(file, max) {
 }
 
 function hueOf(str) {
-  let h = 0;
-  for (const c of String(str)) h = (h * 31 + c.charCodeAt(0)) % 360;
-  return h;
+  let hue = 0;
+  for (const c of String(str)) hue = (hue * 31 + c.charCodeAt(0)) % 360;
+  return hue;
 }
-/**
- * Avatar: foto kalau ada, inisial kalau tidak.
- * `photo` boleh data URL (dari peer) atau path file (avatar sendiri).
- */
 function avatarEl(name, extra = "", group = false, photo = null) {
   const a = h("div", "avatar " + extra);
   const hue = hueOf(name);
@@ -107,7 +548,6 @@ function avatarEl(name, extra = "", group = false, photo = null) {
     img.src = photo;
     img.alt = name;
     img.loading = "lazy";
-    // Kalau gambar gagal dimuat, kembalikan ke inisial (jangan kotak kosong).
     img.onerror = () => { img.remove(); a.textContent = initials(name); };
     a.appendChild(img);
     a.classList.add("has-photo");
@@ -117,30 +557,22 @@ function avatarEl(name, extra = "", group = false, photo = null) {
   return a;
 }
 
-/**
- * Peer live untuk sebuah thread DM. Dipakai supaya nama & avatar selalu
- * mengikuti profil peer terkini (bukan snapshot saat thread dibuat), dan
- * tidak jatuh ke default hanya karena `S.peers` sempat belum memuat peer.
- */
 function livePeerFor(thread) {
   if (!thread || thread.kind !== "dm") return null;
   return S.peers.find((p) => p.id === thread.id) || null;
 }
-function threadName(t) {
-  const p = livePeerFor(t);
-  return (p && p.name) || t.name;
+function threadName(thread) {
+  const p = livePeerFor(thread);
+  return (p && p.name) || thread.name;
 }
-function threadPhoto(t) {
-  const p = livePeerFor(t);
+/** Foto thread: avatar grup sendiri, atau avatar live peer untuk DM. */
+function threadPhoto(thread) {
+  if (!thread) return null;
+  if (thread.kind === "group") return thread.avatar || null;
+  const p = livePeerFor(thread);
   return (p && p.avatar) || null;
 }
 
-/**
- * Gabungkan daftar peer baru dengan yang lama, pertahankan nama terakhir kalau
- * payload sesaat belum membawanya. Avatar TIDAK dipertahankan saat field-nya
- * null: Rust selalu mengirim `avatar` (string atau null), dan null berarti user
- * memang menghapus fotonya — kalau dipertahankan, avatar lama tidak pernah hilang.
- */
 function mergePeers(incoming) {
   const prev = new Map(S.peers.map((p) => [p.id, p]));
   return (incoming || []).map((p) => {
@@ -153,16 +585,16 @@ function mergePeers(incoming) {
   });
 }
 
-/** Peer ini diblokir di perangkat ini? */
 function isBlocked(id) {
   return (S.blocked || []).includes(id);
 }
 
 function statusDot(status, online = true) {
-  const d = h("span", "dot " + (online ? status || "online" : "offline"));
-  return d;
+  return h("span", "dot " + (online ? status || "online" : "offline"));
 }
-/** Bungkus avatar + dot status; dot di luar .avatar supaya tidak ter-clip. */
+function statusLabel(p) {
+  return p.online ? (STATUS_LABEL[p.status] || tr("status.online")) : tr("status.offline");
+}
 function avatarWithDot(av, dot) {
   const wrap = h("div", "avatar-wrap");
   wrap.appendChild(av);
@@ -170,49 +602,72 @@ function avatarWithDot(av, dot) {
   return wrap;
 }
 const pad = (n) => String(n).padStart(2, "0");
+const MONTHS_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function months() { return S.settings.lang === "en" ? MONTHS_EN : MONTHS_ID; }
 function fmtTime(ts) {
   const d = new Date(ts);
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
+function dayName(d) {
+  const id = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+  const en = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  return (S.settings.lang === "en" ? en : id)[d.getDay()];
+}
 function fmtListTime(ts) {
   if (!ts) return "";
   const d = new Date(ts), now = new Date();
-  const sameDay = d.toDateString() === now.toDateString();
-  if (sameDay) return fmtTime(ts);
+  if (d.toDateString() === now.toDateString()) return fmtTime(ts);
   const y = new Date(now.getTime() - 864e5);
-  if (d.toDateString() === y.toDateString()) return "Kemarin";
+  if (d.toDateString() === y.toDateString()) return S.settings.lang === "en" ? "Yesterday" : "Kemarin";
   const diff = (now - d) / 864e5;
-  if (diff < 7) return ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"][d.getDay()];
+  if (diff < 7) return dayName(d);
   return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${String(d.getFullYear()).slice(2)}`;
 }
+
+/**
+ * Label pemisah tanggal di dalam chat: hanya tanggal + jam, tanpa simbol.
+ */
 function sepLabel(ts) {
   const d = new Date(ts), now = new Date();
-  if (d.toDateString() === now.toDateString()) return "Hari ini " + fmtTime(ts);
+  const time = fmtTime(ts);
+  const today = S.settings.lang === "en" ? "Today" : "Hari ini";
+  const yest = S.settings.lang === "en" ? "Yesterday" : "Kemarin";
+  if (d.toDateString() === now.toDateString()) return `${today} ${time}`;
   const y = new Date(now.getTime() - 864e5);
-  if (d.toDateString() === y.toDateString()) return "Kemarin " + fmtTime(ts);
-  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${fmtTime(ts)}`;
+  if (d.toDateString() === y.toDateString()) return `${yest} ${time}`;
+  const sameYear = d.getFullYear() === now.getFullYear();
+  if (sameYear) return `${d.getDate()} ${months()[d.getMonth()]} ${time}`;
+  return `${d.getDate()} ${months()[d.getMonth()]} ${d.getFullYear()} ${time}`;
 }
 
 /* ---------------- render ---------------- */
 function applySettings() {
   const s = S.settings;
-  // Tema dipasang di <html>, bukan #app: modal, toast, menu, dan popup panggilan
-  // ditempel ke <body> sehingga tidak mewarisi variabel kalau tema hanya di #app.
   document.documentElement.dataset.theme = s.theme === "dark" ? "dark" : "light";
   $("app").dataset.theme = s.theme === "dark" ? "dark" : "light";
   const root = document.documentElement.style;
-  root.setProperty("--accent", s.accent || "#0b84ff");
-  root.setProperty("--bg-bubble-out", s.bubble_out || s.accent || "#0b84ff");
+  const accent = s.accent || "#0b84ff";
+  root.setProperty("--accent", accent);
+  root.setProperty("--bg-bubble-out", s.bubble_out || accent);
+  // Pada tema gelap, aksen gelap membuat ikon menyatu dengan latar. Pakai
+  // aksen terang untuk ikon agar tetap terlihat.
+  const dark = s.theme === "dark";
+  const hex = String(accent).toLowerCase();
+  const isDarkAccent = /^#(0[0-9a-f]|1[0-9a-f]|2[0-9a-f]|3[0-9a-f])/.test(hex);
+  root.setProperty("--icon-accent", dark && isDarkAccent ? "#f5f5f7" : accent);
   if (s.bubble_in) root.setProperty("--bg-bubble-in", s.bubble_in);
+  else root.removeProperty("--bg-bubble-in");
   root.setProperty("--radius", (Number(s.radius) || 18) + "px");
   root.setProperty("--scale", String(Number(s.scale) || 1));
+  root.setProperty("--sidebar-w", (Number(s.sidebar) || 300) + "px");
+  document.documentElement.lang = s.lang || "id";
 }
 
 function renderMe() {
   if (!S.me) return;
   $("me-name").textContent = S.me.name;
   const av = $("me-avatar");
-  // Simpan titik status supaya tidak ikut terhapus saat avatar diganti.
   const dot = $("me-dot");
   av.innerHTML = "";
   if (S.me.avatar) {
@@ -228,50 +683,63 @@ function renderMe() {
   }
   av.style.background = `linear-gradient(160deg,#0a84ff,#5e5ce6)`;
   const st = S.me.status || "online";
-  // Dot status sekarang sibling di luar avatar (lihat .avatar-wrap), jadi tidak
-  // ikut terhapus saat avatar diganti dan tidak ter-clip oleh overflow:hidden.
   if (dot) dot.className = "dot " + st;
   $("me-status-dot").style.background = `var(--${st === "dnd" ? "dnd" : st})`;
-  $("me-status-text").textContent = STATUS_LABEL[st] || "Online";
+  $("me-status-text").textContent = STATUS_LABEL[st] || tr("status.online");
 }
 
-function threadUnread(t) {
-  return (t.unread > 0) || t.manual_unread;
+function threadUnread(thread) {
+  return (thread.unread > 0) || thread.manual_unread;
+}
+
+/** Pratinjau sidebar; status mengetik mengalahkan preview pesan. */
+function threadPreview(thread) {
+  const who = S.typing.get(thread.id);
+  if (who !== undefined) {
+    return {
+      text: thread.kind === "group"
+        ? tr("chat.typing.name", { name: who })
+        : tr("chat.typing"),
+      typing: true,
+    };
+  }
+  return { text: thread.preview || tr("empty.nomsg"), typing: false };
 }
 
 function renderThreads() {
   const ul = $("threads");
   ul.innerHTML = "";
   const q = S.filter.toLowerCase();
-  const list = S.threads.filter((t) => !q || threadName(t).toLowerCase().includes(q));
+  const list = S.threads.filter((th) => !q || threadName(th).toLowerCase().includes(q));
   if (!list.length) {
-    ul.appendChild(h("li", "list-empty", q ? "Tidak ada yang cocok" : "Belum ada percakapan"));
+    ul.appendChild(h("li", "list-empty", q ? tr("empty.search.none") : tr("empty.chats.none")));
     return;
   }
-  for (const t of list) {
-    const li = h("li", "thread" + (t.id === S.active ? " active" : "") + (threadUnread(t) ? " has-unread" : ""));
-    li.dataset.id = t.id;
-    const name = threadName(t);
-    const locked = t.kind === "dm" && isBlocked(t.id);
-    const av = avatarEl(name, "", t.kind === "group", threadPhoto(t));
-    const p = S.peers.find((x) => x.id === t.id);
-    const dot = t.kind === "dm" && p ? statusDot(p.status, p.online) : null;
+  for (const th of list) {
+    const isActive = th.id === S.active && !S.settings.home;
+    const li = h("li", "thread" + (isActive ? " active" : "") + (threadUnread(th) ? " has-unread" : ""));
+    li.dataset.id = th.id;
+    const name = threadName(th);
+    const locked = th.kind === "dm" && isBlocked(th.id);
+    const av = avatarEl(name, "", th.kind === "group", threadPhoto(th));
+    const p = S.peers.find((x) => x.id === th.id);
+    const dot = th.kind === "dm" && p ? statusDot(p.status, p.online) : null;
     li.appendChild(avatarWithDot(av, dot));
 
     const main = h("div", "tmain");
     const row = h("div", "trow");
     row.appendChild(h("span", "tname", name + (locked ? " 🔒" : "")));
-    const unread = threadUnread(t);
-    if (unread) {
-      const b = h("span", "unread" + (t.unread > 0 ? "" : " dot-only"), t.unread > 0 ? String(t.unread) : "");
+    if (threadUnread(th)) {
+      const b = h("span", "unread" + (th.unread > 0 ? "" : " dot-only"), th.unread > 0 ? String(th.unread) : "");
       row.appendChild(b);
     }
-    row.appendChild(h("span", "time", fmtListTime(t.last_ts)));
+    row.appendChild(h("span", "time", fmtListTime(th.last_ts)));
     main.appendChild(row);
-    main.appendChild(h("div", "preview", t.preview || "Belum ada pesan"));
+    const pv = threadPreview(th);
+    main.appendChild(h("div", "preview" + (pv.typing ? " typing" : ""), pv.text));
     li.appendChild(main);
-    li.onclick = () => openThread(t.id);
-    li.oncontextmenu = (e) => { e.preventDefault(); showThreadMenu(e, t); };
+    li.onclick = () => openThread(th.id);
+    li.oncontextmenu = (e) => { e.preventDefault(); showThreadMenu(e, th); };
     ul.appendChild(li);
   }
 }
@@ -279,12 +747,12 @@ function renderThreads() {
 function renderPeers() {
   const ul = $("peer-list");
   ul.innerHTML = "";
-  const known = new Set(S.threads.map((t) => t.id));
+  const known = new Set(S.threads.map((th) => th.id));
   const q = S.filter.toLowerCase();
   const visible = S.peers.filter((p) => !isBlocked(p.id));
   const list = visible.filter((p) => !known.has(p.id) && (!q || p.name.toLowerCase().includes(q)));
   if (!list.length) {
-    ul.appendChild(h("li", "list-empty", visible.length ? "Semua peer sudah ada di percakapan" : "Mencari peer di jaringan…"));
+    ul.appendChild(h("li", "list-empty", visible.length ? tr("empty.peers.all") : tr("empty.peers.search")));
     return;
   }
   for (const p of list) {
@@ -295,26 +763,26 @@ function renderPeers() {
     const row = h("div", "trow");
     row.appendChild(h("span", "tname", p.name));
     main.appendChild(row);
-    main.appendChild(h("div", "preview", (p.online ? (STATUS_LABEL[p.status] || "Online") : "Offline") + " · " + p.os));
+    main.appendChild(h("div", "preview", statusLabel(p) + " · " + p.os));
     li.appendChild(main);
     li.onclick = async () => {
-      const t = await invoke("open_dm", { peerId: p.id });
+      const th = await invoke("open_dm", { peerId: p.id });
       await refreshThreads();
-      openThread(t.id);
+      openThread(th.id);
     };
     li.oncontextmenu = (e) => {
       e.preventDefault();
       showMenu(e.clientX, e.clientY, [
         {
-          label: "Blokir kontak",
+          label: tr("menu.block"),
           danger: true,
           run: async () => {
             try {
               S.blocked = await invoke("set_blocked", { peerId: p.id, blocked: true });
               await refreshThreads();
-              toast("Kontak diblokir", p.name);
+              toast(tr("block.on"), p.name);
             } catch (err) {
-              toast("Gagal", String(err));
+              toast(tr("block.fail"), String(err));
             }
           },
         },
@@ -324,11 +792,30 @@ function renderPeers() {
   }
 }
 
+/** Tampilkan Home saja, atau panel chat saja. */
+function setView(home) {
+  S.settings.home = home;
+  $("home").hidden = !home;
+  $("panel-head").hidden = home;
+  $("messages").hidden = home;
+  $("chatbar").hidden = home || !S.active;
+  $("reply-bar").hidden = home || !S.replyTo;
+  // Call bar hanya disembunyikan saat Home. Jangan pernah dipaksa tampil:
+  // elemen itu ada sejak awal (hidden) dan hanya panggilan yang menampilkannya.
+  const callbar = document.querySelector(".callbar");
+  if (home && callbar) callbar.hidden = true;
+  if (home) {
+    const v = $("home-version");
+    if (v && !v.textContent) {
+      invoke("app_version").then((ver) => { v.textContent = "v" + ver; }).catch(() => {});
+    }
+  }
+}
+
 function renderHeader() {
-  const t = S.threads.find((x) => x.id === S.active);
-  const head = $("panel-head");
-  if (!t) {
-    $("head-name").textContent = "Pilih percakapan";
+  const th = S.threads.find((x) => x.id === S.active);
+  if (!th || S.settings.home) {
+    $("head-name").textContent = "Dekat";
     $("head-status").textContent = "—";
     const av = $("head-avatar");
     av.className = "avatar sm";
@@ -338,11 +825,11 @@ function renderHeader() {
     return;
   }
   $("chatbar").hidden = false;
-  const name = threadName(t);
+  const name = threadName(th);
   $("head-name").textContent = name;
   const av = $("head-avatar");
-  const photo = threadPhoto(t);
-  av.className = "avatar sm" + (t.kind === "group" ? " grp" : "");
+  const photo = threadPhoto(th);
+  av.className = "avatar sm" + (th.kind === "group" ? " grp" : "");
   av.innerHTML = "";
   const hue = hueOf(name);
   av.style.background = `linear-gradient(160deg, hsl(${hue} 70% 62%), hsl(${(hue + 32) % 360} 68% 48%))`;
@@ -358,35 +845,35 @@ function renderHeader() {
   }
 
   const st = $("head-status");
-  const typing = S.typing.get(t.id);
-  if (typing) {
+  const who = S.typing.get(th.id);
+  if (who !== undefined) {
     st.className = "head-status typing";
-    st.textContent = t.kind === "group" ? `${typing} sedang mengetik…` : "sedang mengetik…";
+    st.textContent = th.kind === "group"
+      ? tr("chat.typing.name", { name: who })
+      : tr("chat.typing");
     return;
   }
   st.className = "head-status";
-  if (t.kind === "group") {
-    const online = S.peers.filter((p) => t.members.includes(p.id) && p.online).length;
-    st.textContent = `${t.members.length} anggota · ${online} online`;
-  } else if (t.kind === "broadcast") {
-    st.textContent = "Semua peer di jaringan";
+  if (th.kind === "group") {
+    const online = S.peers.filter((p) => th.members.includes(p.id) && p.online).length;
+    st.textContent = tr("chat.members", { n: th.members.length, online });
+  } else if (th.kind === "broadcast") {
+    st.textContent = tr("chat.broadcast");
   } else {
-    if (isBlocked(t.id)) {
-      st.textContent = "Diblokir";
+    if (isBlocked(th.id)) {
+      st.textContent = tr("chat.blocked");
       return;
     }
-    const p = S.peers.find((x) => x.id === t.id);
+    const p = S.peers.find((x) => x.id === th.id);
     st.innerHTML = "";
     if (p) {
-      // Warna dot mengikuti status sebenarnya; peer offline tetap abu-abu
-      // walau status terakhirnya online/idle/dnd.
       const dotStatus = p.online ? (p.status || "online") : "offline";
       const sq = h("span", "sq");
       sq.style.background = `var(--${dotStatus})`;
       st.appendChild(sq);
-      st.appendChild(h("span", "", p.online ? STATUS_LABEL[p.status] || "Online" : "Offline"));
+      st.appendChild(h("span", "", statusLabel(p)));
     } else {
-      st.textContent = "Offline";
+      st.textContent = tr("status.offline");
     }
   }
 }
@@ -413,10 +900,8 @@ function fileIcon(name) {
 }
 
 const fileProgress = new Map(); // msgId -> {sentBytes,totalBytes}
+const imgCache = new Map(); // path -> data URL
 
-const imgCache = new Map(); // path -> data URL (biar tidak baca disk berulang)
-
-/// True kalau lampiran ini gambar yang bisa ditampilkan inline.
 function isImageAttachment(a) {
   if (!a || !a.path) return false;
   const ext = (a.name.split(".").pop() || "").toLowerCase();
@@ -438,7 +923,7 @@ function imageCard(m) {
     return wrap;
   }
 
-  const ph = h("div", "img-loading", "memuat gambar…");
+  const ph = h("div", "img-loading", tr("file.loading"));
   wrap.appendChild(ph);
   invoke("read_image", { path: a.path })
     .then((dataUrl) => {
@@ -451,26 +936,104 @@ function imageCard(m) {
       wrap.appendChild(img);
     })
     .catch((err) => {
-      ph.textContent = "gambar tidak bisa ditampilkan";
+      ph.textContent = tr("file.imgFail");
       ph.title = String(err);
-      wrap.appendChild(fileCard(m)); // fallback ke kartu file biasa
+      wrap.appendChild(fileCard(m));
     });
   return wrap;
 }
 
+/** Lightbox dengan zoom (wheel / tombol) dan geser (drag). */
 function openLightbox(src, name) {
-  openModal(`<img src="${src}" alt="${name}" style="max-width:100%;border-radius:10px;display:block">
-    <div class="hint" style="margin-top:8px">${name}</div>
-    <div class="actions"><button class="btn primary" id="lb-close">Tutup</button></div>`);
-  $("lb-close").onclick = closeModal;
+  const box = $("lightbox");
+  box.innerHTML = "";
+  const bar = h("div", "lightbox-bar");
+  const nm = h("div", "lb-name", name || "");
+  const zOut = h("button", "", "−");
+  const zReset = h("button", "", "1:1");
+  const zIn = h("button", "", "+");
+  const closeBtn = h("button", "", "✕");
+  zOut.title = "Zoom out"; zIn.title = "Zoom in"; zReset.title = "Reset"; closeBtn.title = tr("btn.close");
+  bar.append(nm, zOut, zReset, zIn, closeBtn);
+
+  const img = h("img");
+  img.src = src;
+  img.alt = name || "";
+  img.style.maxWidth = "92vw";
+  img.style.maxHeight = "86vh";
+  box.append(bar, img);
+
+  let scale = 1, tx = 0, ty = 0;
+  const apply = () => {
+    img.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+    box.classList.toggle("zoomed", scale !== 1);
+  };
+  const zoomAt = (factor, cx, cy) => {
+    const next = Math.min(8, Math.max(0.2, scale * factor));
+    const rect = img.getBoundingClientRect();
+    const ox = cx - (rect.left + rect.width / 2);
+    const oy = cy - (rect.top + rect.height / 2);
+    const k = next / scale;
+    tx -= ox * (k - 1);
+    ty -= oy * (k - 1);
+    scale = next;
+    apply();
+  };
+
+  let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
+  const onMove = (e) => {
+    if (!dragging) return;
+    tx = ox + (e.clientX - sx);
+    ty = oy + (e.clientY - sy);
+    apply();
+  };
+  const onUp = () => { dragging = false; box.classList.remove("panning"); };
+
+  const onKey = (e) => {
+    if (e.key === "Escape") { e.stopPropagation(); closeLb(); }
+    else if (e.key === "+" || e.key === "=") zoomAt(1.2, window.innerWidth / 2, window.innerHeight / 2);
+    else if (e.key === "-") zoomAt(0.85, window.innerWidth / 2, window.innerHeight / 2);
+  };
+
+  const closeLb = () => {
+    box.hidden = true;
+    box.innerHTML = "";
+    box.onwheel = null;
+    box.onmousedown = null;
+    box.ondblclick = null;
+    box.onclick = null;
+    window.removeEventListener("mousemove", onMove);
+    window.removeEventListener("mouseup", onUp);
+    window.removeEventListener("keydown", onKey);
+  };
+
+  box.onwheel = (e) => {
+    e.preventDefault();
+    zoomAt(e.deltaY > 0 ? 0.88 : 1.14, e.clientX, e.clientY);
+  };
+  box.onmousedown = (e) => {
+    if (e.target.closest(".lightbox-bar")) return;
+    dragging = true;
+    sx = e.clientX; sy = e.clientY; ox = tx; oy = ty;
+    box.classList.add("panning");
+  };
+  box.ondblclick = () => zoomAt(scale > 1 ? 0.5 : 2, window.innerWidth / 2, window.innerHeight / 2);
+  zIn.onclick = () => zoomAt(1.25, window.innerWidth / 2, window.innerHeight / 2);
+  zOut.onclick = () => zoomAt(0.8, window.innerWidth / 2, window.innerHeight / 2);
+  zReset.onclick = () => { scale = 1; tx = 0; ty = 0; apply(); };
+  closeBtn.onclick = closeLb;
+  box.onclick = (e) => { if (e.target === box) closeLb(); };
+  window.addEventListener("mousemove", onMove);
+  window.addEventListener("mouseup", onUp);
+  window.addEventListener("keydown", onKey);
+  box.hidden = false;
 }
 
 function fileCard(m) {
   const a = m.attachment;
   const card = h("div", "file-card");
   card.dataset.msg = m.id;
-  const icon = h("div", "file-icon", fileIcon(a.name));
-  card.appendChild(icon);
+  card.appendChild(h("div", "file-icon", fileIcon(a.name)));
   const meta = h("div", "file-meta");
   meta.appendChild(h("div", "file-name", a.name));
   const pr = fileProgress.get(m.id);
@@ -478,7 +1041,7 @@ function fileCard(m) {
   if (pr && pr.totalBytes) {
     sub.textContent = `${humanSize(pr.sentBytes)} / ${humanSize(pr.totalBytes)}`;
   } else {
-    sub.textContent = humanSize(a.size) + (a.path ? " · klik untuk buka" : " · menunggu…");
+    sub.textContent = humanSize(a.size) + (a.path ? "" : " · " + tr("file.waiting"));
   }
   meta.appendChild(sub);
   const bar = h("div", "file-bar");
@@ -489,74 +1052,168 @@ function fileCard(m) {
   meta.appendChild(bar);
   card.appendChild(meta);
   if (a.path) {
-    const open = h("button", "file-open", "Buka");
+    const open = h("button", "file-open", tr("file.open"));
     open.onclick = (e) => {
       e.stopPropagation();
-      invoke("open_path", { path: a.path }).catch((err) => toast("Gagal buka file", String(err)));
+      invoke("open_path", { path: a.path }).catch((err) => toast(tr("file.openFail"), String(err)));
     };
     card.appendChild(open);
   }
   card.onclick = () => {
-    if (a.path) invoke("open_path", { path: a.path }).catch((err) => toast("Gagal buka file", String(err)));
-    else toast("File belum siap", "Masih menunggu pengiriman selesai");
+    if (a.path) invoke("open_path", { path: a.path }).catch((err) => toast(tr("file.openFail"), String(err)));
+    else toast(tr("file.notReady"), tr("file.notReadyHint"));
   };
   return card;
 }
 
 function tickHtml(m) {
-  // WhatsApp style: satu centang = terkirim, dua abu = sampai ke perangkat,
-  // dua warna bubble = sudah dibaca.
-  if (m.read) return 'Dibaca <span class="tick read">✓✓</span>';
-  if (m.delivered) return 'Terkirim <span class="tick">✓✓</span>';
-  return 'Terkirim <span class="tick">✓</span>';
+  if (m.read) return `${tr("msg.read")} <span class="tick read">✓✓</span>`;
+  if (m.delivered) return `${tr("msg.delivered")} <span class="tick">✓✓</span>`;
+  return `${tr("msg.sent")} <span class="tick">✓</span>`;
 }
 
-function bubbleRow(m, cont, showSender, group) {
-  const row = h("div", "row" + (m.mine ? " me" : "") + (cont ? " cont" : ""));
+const URL_RE = /((?:https?:\/\/|www\.)[^\s<>"']+)/gi;
+const LINK_TAIL_RE = /[.,;:!?)\]}]+$/;
+
+/** Teks jadi node aman; URL jadi link clickable (garis bawah, tanpa ikon). */
+function renderBodyInto(container, text) {
+  container.innerHTML = "";
+  const src = String(text || "");
+  let last = 0;
+  let match;
+  URL_RE.lastIndex = 0;
+  while ((match = URL_RE.exec(src)) !== null) {
+    const raw = match[0];
+    if (match.index > last) {
+      container.appendChild(document.createTextNode(src.slice(last, match.index)));
+    }
+    const tail = (raw.match(LINK_TAIL_RE) || [""])[0];
+    const urlText = tail ? raw.slice(0, raw.length - tail.length) : raw;
+    const href = urlText.startsWith("www.") ? "https://" + urlText : urlText;
+    const a = document.createElement("a");
+    a.href = href;
+    a.textContent = urlText;
+    a.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      invoke("open_path", { path: href }).catch(() => {
+        try { window.open(href, "_blank"); } catch (_) {}
+      });
+    };
+    container.appendChild(a);
+    if (tail) container.appendChild(document.createTextNode(tail));
+    last = match.index + raw.length;
+  }
+  if (last < src.length) container.appendChild(document.createTextNode(src.slice(last)));
+}
+
+function bubbleRow(m, cont, showSender, group, animate, endsRun) {
+  const row = h("div", "row" + (m.mine ? " me" : "") + (cont ? " cont" : "") + (animate ? " anim" : ""));
+  row.dataset.msg = m.id;
+  row.oncontextmenu = (e) => {
+    e.preventDefault();
+    showMessageMenu(e, m);
+  };
   const stack = h("div", "stack");
   if (showSender && !m.mine && group && !cont) stack.appendChild(h("div", "sender", m.from_name));
+
+  if (m.reply_to) {
+    const q = h("div", "reply-quote");
+    q.appendChild(h("div", "reply-quote-name", m.reply_to.from_name || ""));
+    q.appendChild(h("div", "reply-quote-text", (m.reply_to.body || "").slice(0, 120)));
+    stack.appendChild(q);
+  }
+
   if (m.attachment) {
     stack.appendChild(isImageAttachment(m.attachment) ? imageCard(m) : fileCard(m));
   } else {
     const b = h("div", "bubble");
-    b.textContent = m.body;
+    // Tangkai hanya di pesan terakhir sebuah rangkaian (iMessage/WhatsApp).
+    if (endsRun) b.classList.add("tail");
+    renderBodyInto(b, m.body);
     stack.appendChild(b);
   }
-  row.appendChild(stack);
-  if (m.mine && !cont) {
-    const meta = h("div", "meta");
-    meta.dataset.for = m.id;
-    meta.innerHTML = tickHtml(m);
-    row.appendChild(meta);
+
+  const reactions = m.reactions || [];
+  const groups = new Map();
+  for (const r of reactions) groups.set(r.emoji, (groups.get(r.emoji) || 0) + 1);
+  if (groups.size) {
+    const rrow = h("div", "reactions has");
+    for (const [emoji, count] of groups) {
+      const mine = reactions.some((r) => r.emoji === emoji && r.from_id === S.me.id);
+      const chip = h("button", "reaction-chip" + (mine ? " mine" : ""), `${emoji} ${count}`);
+      chip.title = mine ? tr("msg.removeReaction") : tr("msg.addReaction");
+      chip.onclick = (e) => {
+        e.stopPropagation();
+        toggleReaction(m, emoji);
+      };
+      rrow.appendChild(chip);
+    }
+    stack.appendChild(rrow);
   }
+
+  row.appendChild(stack);
   return row;
+}
+
+/** Id pesan terakhir milik sendiri (tempat indikator baca dipasang). */
+function lastMineId(list) {
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i].mine) return list[i].id;
+  }
+  return null;
 }
 
 function renderMessages() {
   const box = $("messages");
   box.innerHTML = "";
-  const t = S.threads.find((x) => x.id === S.active);
-  if (!t) {
+  const th = S.threads.find((x) => x.id === S.active);
+  if (!th) {
     const e = h("div", "empty");
-    e.innerHTML = '<div class="empty-icon">💬</div><div>Pilih percakapan di kiri</div><div class="empty-sub">Semua jalan di jaringan lokal, tanpa internet</div>';
+    e.innerHTML = `<div class="empty-icon">💬</div><div>${escapeHtml(tr("empty.pick"))}</div><div class="empty-sub">${escapeHtml(tr("empty.lan"))}</div>`;
     box.appendChild(e);
     return;
   }
-  const list = S.messages.get(t.id) || [];
+  const list = S.messages.get(th.id) || [];
   if (!list.length) {
     const e = h("div", "empty");
-    e.innerHTML = '<div class="empty-icon">👋</div><div>Belum ada pesan</div><div class="empty-sub">Sapa dulu, nanti balas</div>';
+    e.innerHTML = `<div class="empty-icon">👋</div><div>${escapeHtml(tr("empty.nomsg"))}</div><div class="empty-sub">${escapeHtml(tr("empty.sayhi"))}</div>`;
     box.appendChild(e);
     return;
   }
+  const lastMine = lastMineId(list);
   let prev = null;
-  for (const m of list) {
-    const newDay = !prev || new Date(prev.ts).toDateString() !== new Date(m.ts).toDateString()
-      || (m.ts - prev.ts) > 20 * 60 * 1000;
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    const next = list[i + 1] || null;
+    const newDay = !prev || new Date(prev.ts).toDateString() !== new Date(m.ts).toDateString();
     if (newDay) box.appendChild(h("div", "sep", sepLabel(m.ts)));
     const cont = !!prev && !newDay && prev.from_id === m.from_id && (m.ts - prev.ts) < 120000;
-    box.appendChild(bubbleRow(m, cont, true, t.kind === "group"));
+    // Rangkaian berakhir kalau pesan berikutnya beda pengirim / beda hari / jeda jauh.
+    const endsRun = !next || next.from_id !== m.from_id ||
+      new Date(next.ts).toDateString() !== new Date(m.ts).toDateString() ||
+      (next.ts - m.ts) >= 120000;
+    // Hanya pesan yang benar-benar baru: belum pernah tampil dan usianya masih
+    // muda. Membuka chat lama karena itu tidak memicu animasi untuk seluruh
+    // riwayat.
+    const fresh = !S.seen.has(m.id) && (Date.now() - m.ts) < 5000;
+    box.appendChild(bubbleRow(m, cont, true, th.kind === "group", fresh, endsRun));
+    S.seen.add(m.id);
     prev = m;
+  }
+  if (S.seen.size > 5000) S.seen.clear();
+  // Status terkirim/dibaca hanya pada pesan sendiri yang terakhir — kalau di
+  // semua bubble, daftar pesan penuh teks "Dibaca".
+  if (lastMine) {
+    const row = box.querySelector(`.row[data-msg="${lastMine}"]`);
+    const m = list.find((x) => x.id === lastMine);
+    if (row && m) {
+      const meta = h("div", "meta");
+      meta.dataset.for = m.id;
+      meta.dataset.last = "1";
+      meta.innerHTML = tickHtml(m);
+      row.appendChild(meta);
+    }
   }
   box.scrollTop = box.scrollHeight;
 }
@@ -566,7 +1223,7 @@ function renderAll() {
   renderThreads();
   renderPeers();
   renderHeader();
-  renderMessages();
+  if (!S.settings.home) renderMessages();
 }
 
 /* ---------------- actions ---------------- */
@@ -586,28 +1243,31 @@ async function refreshThreads() {
     $("btn-send").disabled = blocked;
     $("btn-attach").disabled = blocked;
     $("input").placeholder = blocked
-      ? "Kontak diblokir — buka blokir untuk chat"
-      : `Pesan ke ${threadName(active)}`;
+      ? tr("chat.placeholder.blocked")
+      : tr("chat.placeholder", { name: threadName(active) });
     updateSendState();
   }
 }
 
 async function openThread(id) {
-  // Simpan draft chat sebelumnya, pulihkan draft chat tujuan.
   const prevId = S.active;
-  if (prevId && prevId !== id) S.drafts.set(prevId, $("input").value);
+  if (prevId && prevId !== id) {
+    S.drafts.set(prevId, $("input").value);
+    clearReply();
+  }
+  setView(false);
   S.active = id;
   await invoke("set_active", { threadId: id });
   const msgs = await invoke("messages", { threadId: id, limit: 500 });
   S.messages.set(id, msgs);
-  const t = S.threads.find((x) => x.id === id);
-  if (t) { t.unread = 0; t.manual_unread = false; }
+  const th = S.threads.find((x) => x.id === id);
+  if (th) { th.unread = 0; th.manual_unread = false; }
   await invoke("mark_read", { threadId: id }).catch(() => {});
   renderThreads();
   renderHeader();
   renderMessages();
   $("input").value = S.drafts.get(id) || "";
-  const blocked = !!(t && t.kind === "dm" && isBlocked(t.id));
+  const blocked = !!(th && th.kind === "dm" && isBlocked(th.id));
   if (blocked) {
     $("input").value = "";
     $("input").disabled = true;
@@ -621,9 +1281,18 @@ async function openThread(id) {
   autosize();
   updateSendState();
   $("input").placeholder = blocked
-    ? "Kontak diblokir — buka blokir untuk chat"
-    : (t ? `Pesan ke ${threadName(t)}` : "iMessage");
+    ? tr("chat.placeholder.blocked")
+    : (th ? tr("chat.placeholder", { name: threadName(th) }) : "iMessage");
   if (!blocked) $("input").focus();
+}
+
+/** Kembali ke Home (logo, deskripsi, tombol update) seperti WhatsApp. */
+function goHome() {
+  setView(true);
+  S.active = null;
+  invoke("set_active", { threadId: null }).catch(() => {});
+  renderThreads();
+  renderHeader();
 }
 
 async function sendMessage() {
@@ -631,16 +1300,18 @@ async function sendMessage() {
   const body = input.value.trim();
   if (!body || !S.active) return;
   if (isBlocked(S.active)) {
-    return toast("Kontak diblokir", "Buka blokir dulu untuk mengirim pesan");
+    return toast(tr("chat.blocked"), tr("chat.placeholder.blocked"));
   }
+  const replyTo = S.replyTo;
   input.value = "";
   S.drafts.delete(S.active);
   autosize();
   updateSendState();
   try {
-    await invoke("send", { threadId: S.active, body });
+    await invoke("send", { threadId: S.active, body, replyTo });
+    if (replyTo) clearReply();
   } catch (err) {
-    toast("Gagal kirim", String(err));
+    toast(tr("msg.failSend"), String(err));
   }
   stopTyping();
 }
@@ -653,6 +1324,45 @@ function autosize() {
   const i = $("input");
   i.style.height = "auto";
   i.style.height = Math.min(110, i.scrollHeight) + "px";
+}
+
+let autoIdle = false;
+let idleTimer = null;
+let lastActivityAt = 0;
+const IDLE_MS = 5 * 60 * 1000;
+
+function scheduleAutoIdle() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    if (!S.me || S.me.status !== "online") return;
+    autoIdle = true;
+    S.me.status = "idle";
+    renderMe();
+    invoke("set_status", { status: "idle" }).catch(() => {});
+  }, IDLE_MS);
+}
+
+function markActivity() {
+  const now = Date.now();
+  if (now - lastActivityAt < 1000) return;
+  lastActivityAt = now;
+  if (autoIdle && S.me) {
+    autoIdle = false;
+    S.me.status = "online";
+    renderMe();
+    invoke("set_status", { status: "online" }).catch(() => {});
+  }
+  scheduleAutoIdle();
+}
+
+function setManualStatus(status) {
+  autoIdle = false;
+  if (S.me) {
+    S.me.status = status;
+    renderMe();
+  }
+  invoke("set_status", { status }).catch(() => {});
+  scheduleAutoIdle();
 }
 
 let typingTimer = null;
@@ -673,13 +1383,53 @@ function setScale(v) {
   S.settings.scale = s;
   applySettings();
   invoke("set_setting", { key: "scale", value: String(s) }).catch(() => {});
-  toast("Zoom chat", Math.round(s * 100) + "%", "zoom");
+  toast(tr("settings.scale"), Math.round(s * 100) + "%", "zoom");
 }
 
 function setTheme(theme) {
   S.settings.theme = theme;
   applySettings();
   invoke("set_setting", { key: "theme", value: theme }).catch(() => {});
+}
+
+function setLang(lang) {
+  S.settings.lang = lang === "en" ? "en" : "id";
+  applySettings();
+  invoke("set_setting", { key: "lang", value: S.settings.lang }).catch(() => {});
+  syncStaticText();
+  renderAll();
+  // Modal pengaturan yang sedang terbuka ikut berganti bahasa, tanpa perlu
+  // ditutup lalu dibuka lagi.
+  if (!$("modal").hidden && $("modal-box").classList.contains("settings")) {
+    settingsModal(S.settingsTab);
+  }
+}
+
+function setSidebarWidth(px) {
+  const w = Math.max(200, Math.min(520, Math.round(px)));
+  S.settings.sidebar = w;
+  applySettings();
+  invoke("set_setting", { key: "sidebar", value: String(w) }).catch(() => {});
+}
+
+/** Teks statis di index.html (toolbar, label bagian) diperbarui sesuai bahasa. */
+function syncStaticText() {
+  $("home-desc").textContent = tr("app.tagline");
+  $("search").placeholder = tr("search");
+  $("btn-home").title = tr("nav.home");
+  $("btn-settings").title = tr("nav.settings");
+  $("btn-new").title = tr("nav.new");
+  $("btn-call").title = tr("chat.call");
+  $("btn-info").title = tr("chat.info");
+  $("btn-attach").title = tr("chat.attach");
+  $("btn-emoji").title = tr("chat.emoji");
+  $("btn-send").title = tr("chat.send");
+  $("home-new").textContent = tr("home.newChat");
+  $("home-update").textContent = tr("home.check");
+  $("home-settings").textContent = tr("home.settings");
+  document.querySelectorAll(".section-label").forEach((el, i) => {
+    el.textContent = i === 0 ? tr("section.chats") : tr("section.peers");
+  });
 }
 
 /* ---------------- ui kecil ---------------- */
@@ -692,14 +1442,14 @@ function toast(title, body, key) {
       return;
     }
   }
-  const t = h("div", "toast");
-  if (key) t.dataset.key = key;
+  const el = h("div", "toast");
+  if (key) el.dataset.key = key;
   const box = h("div", "");
   box.appendChild(h("div", "t-title", title));
   if (body) box.appendChild(h("div", "t-body", body));
-  t.appendChild(box);
-  $("toasts").appendChild(t);
-  setTimeout(() => t.remove(), 4000);
+  el.appendChild(box);
+  $("toasts").appendChild(el);
+  setTimeout(() => el.remove(), 4000);
 }
 
 function showMenu(x, y, items) {
@@ -715,111 +1465,194 @@ function showMenu(x, y, items) {
   m.hidden = false;
 }
 
-/**
- * Alur "bersihkan chat": konfirmasi dulu, lalu tanya apakah file ikut dihapus.
- *
- * File tidak dihapus secara default karena file yang sudah diterima tersimpan
- * di Downloads dan itu milik user — menghapus riwayat chat bukan berarti
- * membuang dokumennya.
- */
-async function clearChatFlow(t) {
+function replyPreview(m) {
+  if (m.attachment) return "📎 " + m.attachment.name;
+  return (m.body || "").slice(0, 120);
+}
+
+function setReplyTo(m) {
+  const name = m.mine ? (S.me.name || "") : (m.from_name || "");
+  S.replyTo = { id: m.id, from_name: name, body: replyPreview(m) };
+  $("reply-bar-name").textContent = tr("chat.reply", { name });
+  $("reply-bar-text").textContent = S.replyTo.body;
+  $("reply-bar").hidden = false;
+  $("input").focus();
+}
+
+function clearReply() {
+  S.replyTo = null;
+  const bar = $("reply-bar");
+  if (bar) bar.hidden = true;
+}
+
+function showMessageMenu(e, m) {
+  const menu = $("ctx-menu");
+  menu.innerHTML = "";
+  const emojis = h("div", "ctx-emojis");
+  ["👍", "❤️", "😂", "😮", "😢", "🙏"].forEach((emoji) => {
+    const mine = (m.reactions || []).some(
+      (r) => r.emoji === emoji && r.from_id === S.me.id
+    );
+    const b = h("button", "ctx-emoji" + (mine ? " on" : ""), emoji);
+    b.onclick = () => {
+      menu.hidden = true;
+      toggleReaction(m, emoji);
+    };
+    emojis.appendChild(b);
+  });
+  menu.appendChild(emojis);
+  const items = [
+    { label: tr("msg.reply"), run: () => setReplyTo(m) },
+    { label: tr("msg.copy"), run: () => { navigator.clipboard.writeText(m.body || "").catch(() => {}); } },
+  ];
+  if (m.mine) items.push({ label: tr("msg.deleteAll"), danger: true, run: () => deleteMessageForAll(m) });
+  items.push({ label: tr("msg.deleteMe"), danger: true, run: () => deleteMessageForMe(m) });
+  for (const it of items) {
+    const b = h("button", it.danger ? "danger" : "", it.label);
+    b.onclick = () => { menu.hidden = true; it.run(); };
+    menu.appendChild(b);
+  }
+  menu.style.left = Math.min(e.clientX, window.innerWidth - 230) + "px";
+  menu.style.top = Math.min(e.clientY, window.innerHeight - 260) + "px";
+  menu.hidden = false;
+}
+
+async function toggleReaction(m, emoji) {
+  const threadId = m.thread_id || S.active;
+  if (!threadId) return;
+  try {
+    await invoke("toggle_reaction", { threadId, messageId: m.id, emoji });
+  } catch (err) {
+    toast(tr("msg.failReaction"), String(err));
+  }
+}
+
+/** Hapus satu pesan hanya di perangkat ini ("delete for me"). */
+async function deleteMessageForMe(m) {
+  const threadId = m.thread_id || S.active;
+  if (!threadId) return;
+  try {
+    const ok = await invoke("delete_message", { threadId, messageId: m.id });
+    if (!ok) return toast(tr("msg.notFound"), tr("msg.maybeDeleted"));
+    removeMessageLocal(threadId, m.id);
+    toast(tr("msg.deletedMe"), tr("msg.deletedMe.sub"));
+  } catch (err) {
+    toast(tr("msg.failDelete"), String(err));
+  }
+}
+
+/** Hapus untuk semua orang: peer ikut menghapus pesan ini. */
+async function deleteMessageForAll(m) {
+  const threadId = m.thread_id || S.active;
+  if (!threadId) return;
+  try {
+    await invoke("delete_message_all", { threadId, messageId: m.id });
+    removeMessageLocal(threadId, m.id);
+    toast(tr("msg.deletedAll"), "");
+  } catch (err) {
+    toast(tr("msg.failDelete"), String(err));
+  }
+}
+
+function removeMessageLocal(threadId, messageId) {
+  const arr = S.messages.get(threadId) || [];
+  S.messages.set(threadId, arr.filter((x) => x.id !== messageId));
+  fileProgress.delete(messageId);
+  if (S.active === threadId && !S.settings.home) renderMessages();
+  refreshThreads().catch(() => {});
+}
+
+async function clearChatFlow(th) {
   const ok = await confirmModal({
-    title: "Bersihkan chat",
-    body: `Semua pesan di "${t.name}" akan dihapus dari perangkat ini. Pesan di perangkat lain tidak terpengaruh.`,
-    confirmLabel: "Bersihkan",
+    title: tr("clear.title"),
+    body: tr("clear.body", { name: threadName(th) }),
+    confirmLabel: tr("clear.ok"),
     danger: true,
     extraHtml: `<label class="pick" style="margin:6px 0">
-        <input type="checkbox" id="cc-files"><span class="nm">Hapus juga file lampiran dari disk</span>
+        <input type="checkbox" id="cc-files"><span class="nm">${escapeHtml(tr("clear.files"))}</span>
       </label>`,
   });
   if (!ok) return;
   const delFiles = !!($("cc-files") && $("cc-files").checked);
   try {
-    const n = await invoke("clear_chat", { threadId: t.id, deleteFiles: delFiles });
-    S.messages.set(t.id, []);
+    const n = await invoke("clear_chat", { threadId: th.id, deleteFiles: delFiles });
+    S.messages.set(th.id, []);
     await refreshThreads();
-    if (S.active === t.id) renderMessages();
-    toast("Chat dibersihkan", delFiles ? `${n} file dihapus` : "File lampiran tetap disimpan");
+    if (S.active === th.id) renderMessages();
+    toast(tr("clear.done"), delFiles ? tr("clear.filesN", { n }) : tr("clear.filesKeep"));
   } catch (err) {
-    toast("Gagal membersihkan", String(err));
+    toast(tr("clear.fail"), String(err));
   }
 }
 
-/** Hapus satu percakapan dari perangkat ini (bukan menghapus kontak di jaringan). */
-async function deleteConversationFlow(t) {
+async function deleteConversationFlow(th) {
   const ok = await confirmModal({
-    title: "Hapus percakapan",
-    body: `Percakapan dengan "${t.name}" akan dihapus dari perangkat ini. Perangkat lain tidak terpengaruh.`,
-    confirmLabel: "Hapus",
+    title: tr("delchat.title"),
+    body: tr("delchat.body", { name: threadName(th) }),
+    confirmLabel: tr("btn.delete"),
     danger: true,
   });
   if (!ok) return;
   try {
-    await invoke("delete_conversation", { threadId: t.id });
-    removeThreadLocal(t.id);
-    toast("Percakapan dihapus", t.name);
+    await invoke("delete_conversation", { threadId: th.id });
+    removeThreadLocal(th.id);
+    toast(tr("delchat.done"), threadName(th));
   } catch (err) {
-    toast("Gagal hapus percakapan", String(err));
+    toast(tr("delchat.fail"), String(err));
   }
 }
 
-async function toggleBlock(t) {
-  const block = !isBlocked(t.id);
+async function toggleBlock(th) {
+  const block = !isBlocked(th.id);
   try {
-    S.blocked = await invoke("set_blocked", { peerId: t.id, blocked: block });
+    S.blocked = await invoke("set_blocked", { peerId: th.id, blocked: block });
     await refreshThreads();
-    if (S.active === t.id) openThread(t.id);
-    toast(block ? "Kontak diblokir" : "Blokir dibuka", t.name);
+    if (S.active === th.id) openThread(th.id);
+    toast(block ? tr("block.on") : tr("block.off"), threadName(th));
   } catch (err) {
-    toast("Gagal", String(err));
+    toast(tr("block.fail"), String(err));
   }
 }
 
-function showThreadMenu(e, t) {
-  const unread = threadUnread(t);
+function showThreadMenu(e, th) {
+  const unread = threadUnread(th);
   showMenu(e.clientX, e.clientY, [
     {
-      label: unread ? "Tandai sudah dibaca" : "Tandai belum dibaca",
+      label: unread ? tr("menu.read") : tr("menu.unread"),
       run: async () => {
-        await invoke("set_unread", { threadId: t.id, unread: !unread });
+        await invoke("set_unread", { threadId: th.id, unread: !unread });
         await refreshThreads();
       },
     },
-    ...(t.kind === "group"
-      ? [{ label: "Edit grup…", run: () => editGroupModal(t) }]
+    ...(th.kind === "group"
+      ? [{ label: tr("menu.editGroup"), run: () => editGroupModal(th) }]
       : [
           {
-            label: isBlocked(t.id) ? "Buka blokir" : "Blokir kontak",
-            danger: !isBlocked(t.id),
-            run: () => toggleBlock(t),
+            label: isBlocked(th.id) ? tr("menu.unblock") : tr("menu.block"),
+            danger: !isBlocked(th.id),
+            run: () => toggleBlock(th),
           },
-          { label: "Hapus percakapan…", danger: true, run: () => deleteConversationFlow(t) },
+          { label: tr("menu.deleteChat"), danger: true, run: () => deleteConversationFlow(th) },
         ]),
-    { label: "Bersihkan chat…", danger: true, run: () => clearChatFlow(t) },
+    { label: tr("menu.clearChat"), danger: true, run: () => clearChatFlow(th) },
   ]);
 }
 
-function openModal(html) {
+function openModal(html, cls) {
+  $("modal-box").className = "modal" + (cls ? " " + cls : "");
   $("modal-box").innerHTML = html;
   $("modal").hidden = false;
 }
 function closeModal() { $("modal").hidden = true; }
 
-/**
- * Konfirmasi pakai modal aplikasi, bukan `confirm()` bawaan webview.
- *
- * `confirm()` di WebKitGTK/Tauri memblokir event loop dan di beberapa build
- * tidak muncul sama sekali, sehingga aksi berbahaya bisa jalan tanpa bertanya
- * atau tidak jalan sama sekali. Modal ini mengembalikan Promise<boolean>.
- */
-function confirmModal({ title, body, confirmLabel = "Lanjut", danger = false, extraHtml = "" }) {
+function confirmModal({ title, body, confirmLabel = tr("btn.continue"), danger = false, extraHtml = "" }) {
   return new Promise((resolve) => {
     openModal(`
       <h3>${escapeAttr(title)}</h3>
       <div class="hint" style="margin:0 0 10px">${escapeAttr(body)}</div>
       ${extraHtml}
       <div class="actions">
-        <button class="btn" id="cm-cancel">Batal</button>
+        <button class="btn" id="cm-cancel">${escapeHtml(tr("btn.cancel"))}</button>
         <button class="btn ${danger ? "danger" : "primary"}" id="cm-ok">${escapeAttr(confirmLabel)}</button>
       </div>`);
     const done = (v) => { closeModal(); resolve(v); };
@@ -828,34 +1661,35 @@ function confirmModal({ title, body, confirmLabel = "Lanjut", danger = false, ex
   });
 }
 
-/* ---------------- modal: pengaturan ---------------- */
 /* ---------------- modal: pairing (QR) ---------------- */
 async function pairingModal() {
   let p;
   try {
     p = await invoke("pairing_qr");
   } catch (err) {
-    return toast("Gagal buat QR", String(err));
+    return toast(tr("pair.failQr"), String(err));
   }
   openModal(`
-    <h3>Pairing</h3>
-    <div class="hint" style="margin:0 0 10px">Tunjukkan QR ini ke perangkat lain, atau tempel kode dari mereka.</div>
+    <div class="modal-head"><button class="modal-x" id="pr-x" title="${escapeAttr(tr("btn.close"))}">✕</button></div>
+    <h3>${escapeHtml(tr("pair.title"))}</h3>
+    <div class="hint" style="margin:0 0 10px">${escapeHtml(tr("pair.hint"))}</div>
     <div class="pair-qr">${p.svg}</div>
     <div class="pair-uri" id="pair-uri">${escapeAttr(p.uri)}</div>
     <label class="field" style="margin-top:10px">
-      <span>Kode perangkat lain</span>
+      <span>${escapeHtml(tr("pair.code"))}</span>
       <input type="text" id="pair-input" placeholder="dekat://192.168.1.5:41234" autocomplete="off">
     </label>
-    <div class="hint" id="pair-hint">Keduanya harus di WiFi/LAN yang sama.</div>
+    <div class="hint" id="pair-hint">${escapeHtml(tr("pair.same"))}</div>
     <div class="actions">
-      <button class="btn" id="pair-copy">Salin kodeku</button>
-      <button class="btn primary" id="pair-add">Sambungkan</button>
+      <button class="btn" id="pair-copy">${escapeHtml(tr("pair.copy"))}</button>
+      <button class="btn primary" id="pair-add">${escapeHtml(tr("pair.connect"))}</button>
     </div>`);
+  $("pr-x").onclick = closeModal;
 
   $("pair-copy").onclick = async () => {
     try {
       await navigator.clipboard.writeText(p.uri);
-      $("pair-hint").textContent = "Kode disalin: " + p.uri;
+      $("pair-hint").textContent = tr("pair.copied", { uri: p.uri });
     } catch (_) {
       $("pair-hint").textContent = p.uri;
     }
@@ -864,256 +1698,364 @@ async function pairingModal() {
   $("pair-add").onclick = async () => {
     const v = $("pair-input").value.trim();
     if (!v) return;
-    $("pair-hint").textContent = "Menyambungkan…";
+    $("pair-hint").textContent = tr("pair.connecting");
     try {
       const addr = await invoke("add_peer_uri", { uri: v });
-      $("pair-hint").textContent = "Tersambung ke " + addr;
-      // Peer list ikut ter-update lewat event lc://peers dari Rust.
+      $("pair-hint").textContent = tr("pair.connected", { addr });
       S.peers = await invoke("peers");
       renderPeers();
     } catch (err) {
-      $("pair-hint").textContent = "Gagal: " + String(err);
+      $("pair-hint").textContent = tr("pair.fail", { e: String(err) });
     }
   };
 }
 
-function settingsModal() {
-  const s = S.settings;
-  const colors = ["#0b84ff", "#34c759", "#ff375f", "#af52de", "#ff9f0a", "#5e5ce6", "#2c2c2e", "#00c7be"];
+/* ---------------- modal: pengaturan (bertab) ---------------- */
+function settingsModal(initialTab) {
+  if (!S.me) return;
+  const tabs = [
+    { id: "profile", label: tr("settings.profile") },
+    { id: "general", label: tr("settings.general") },
+    { id: "appearance", label: tr("settings.appearance") },
+    { id: "beta", label: tr("settings.beta") },
+    { id: "about", label: tr("settings.about") },
+  ];
+  let current = initialTab || S.settingsTab || "profile";
+  if (!tabs.some((x) => x.id === current)) current = "profile";
+  S.settingsTab = current;
   openModal(`
-    <div class="modal-head"><button class="modal-x" id="st-close-x" title="Tutup">✕</button></div>
-    <h3>Profil</h3>
-    <div class="profile-edit">
-      <div class="avatar big me" id="pf-avatar">${initials(S.me.name)}</div>
-      <div class="profile-fields">
-        <label class="field">
-          <span>Nama tampilan</span>
-          <input type="text" id="pf-name" maxlength="32" placeholder="Nama kamu" value="${escapeAttr(S.me.name)}">
-        </label>
-        <div class="profile-actions">
-          <button class="btn sm" id="pf-photo">Pilih foto…</button>
-          <button class="btn sm ghost" id="pf-photo-clear">Hapus foto</button>
-        </div>
-        <div class="hint" id="pf-hint">Nama ini yang dilihat peer lain — bukan nama PC.</div>
-      </div>
+    <div class="settings-head">
+      <h3>${escapeHtml(tr("settings.title"))}</h3>
+      <button class="modal-x" id="st-close-x" title="${escapeAttr(tr("btn.close"))}">✕</button>
     </div>
-    <h3 style="margin-top:18px">Tampilan</h3>
-    <div class="row-line"><span>Tema</span>
-      <select id="st-theme">
-        <option value="light">Light</option>
-        <option value="dark">Dark</option>
-      </select>
-    </div>
-    <div class="row-line"><span>Aksen warna</span>
-      <div class="swatches" id="st-colors">${colors.map((c) => `<button data-c="${c}" style="background:${c}" aria-pressed="${c === (s.bubble_out || s.accent)}"></button>`).join("")}</div>
-    </div>
-    <div class="row-line"><span>Sudut bubble</span>
-      <input type="range" id="st-radius" min="6" max="22" step="1" value="${s.radius}">
-    </div>
-    <div class="row-line"><span>Zoom teks chat</span>
-      <input type="range" id="st-scale" min="0.5" max="1.6" step="0.05" value="${s.scale}">
-    </div>
-    <div class="hint">Ctrl + scroll, Ctrl + / Ctrl − , atau Ctrl 0 buat zoom cepat. Window bisa di-resize bebas.</div>
-    <div class="row-line"><span>Jalankan saat login</span>
-      <label class="toggle"><input type="checkbox" id="st-autostart"><span class="track"></span></label>
-    </div>
-    <div class="hint" style="margin-top:-4px">Dekat otomatis terbuka saat Windows/Linux menyala.</div>
-    <div class="row-line"><span>Versi <b id="st-version">…</b></span>
-      <button class="btn sm" id="st-update">Cek update</button>
-    </div>
-    <div class="hint" id="st-update-hint" style="margin-top:-4px">Periksa rilis baru langsung dari GitHub.</div>
-    <div class="row-line"><span>File masuk</span>
-      <button class="btn sm" id="pf-files">Buka folder…</button>
-    </div>
-    <div class="hint" id="pf-files-path" style="margin-top:-4px">…</div>
-    <div class="row-line"><span>Pairing</span>
-      <button class="btn sm" id="pf-pair">Tambah peer lewat QR…</button>
-    </div>
-    <div class="row-line"><span>Kontak diblokir</span>
-      <button class="btn sm" id="pf-blocked">Kelola (${(S.blocked || []).length})…</button>
-    </div>
-    <div class="actions">
-      <button class="btn" id="st-reset">Reset</button>
-      <button class="btn primary" id="st-done">Selesai</button>
-    </div>`);
-  // --- profil ---
+    <div class="settings-body">
+      <nav class="settings-nav" id="st-nav">
+        ${tabs.map((x) => `<button data-tab="${x.id}">${escapeHtml(x.label)}</button>`).join("")}
+      </nav>
+      <div class="settings-pane" id="st-pane"></div>
+    </div>`, "settings");
+
+  const pane = $("st-pane");
   $("st-close-x").onclick = closeModal;
-  const pfAv = $("pf-avatar");
-  const paintPfAv = () => {
-    pfAv.innerHTML = "";
-    if (S.me.avatar) {
-      const img = document.createElement("img");
-      img.src = S.me.avatar;
-      img.alt = S.me.name;
-      pfAv.appendChild(img);
-      pfAv.classList.add("has-photo");
-    } else {
-      pfAv.textContent = initials(S.me.name);
-      pfAv.classList.remove("has-photo");
-    }
+  $("st-nav").onclick = (e) => {
+    const b = e.target.closest("[data-tab]");
+    if (!b) return;
+    current = b.dataset.tab;
+    S.settingsTab = current;
+    paint();
   };
-  paintPfAv();
 
-  const saveName = async () => {
-    const v = $("pf-name").value.trim();
-    if (!v || v === S.me.name) return;
-    try {
-      S.me = await invoke("set_display_name", { name: v });
-      renderMe();
-      $("pf-hint").textContent = "Nama disimpan — peer lain langsung melihatnya.";
-    } catch (err) {
-      $("pf-hint").textContent = "Gagal: " + String(err);
-    }
-  };
-  $("pf-name").onblur = saveName;
-  $("pf-name").onkeydown = (e) => { if (e.key === "Enter") saveName(); };
+  function paint() {
+    [...$("st-nav").children].forEach((b) => b.classList.toggle("on", b.dataset.tab === current));
+    if (current === "profile") paintProfile();
+    else if (current === "general") paintGeneral();
+    else if (current === "appearance") paintAppearance();
+    else if (current === "beta") paintBeta();
+    else paintAbout();
+  }
 
-  $("pf-photo").onclick = async () => {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = "image/png,image/jpeg,image/webp,image/gif";
-    input.onchange = async () => {
-      const f = input.files && input.files[0];
-      if (!f) return;
+  function paintProfile() {
+    pane.innerHTML = `
+      <h4>${escapeHtml(tr("settings.profile"))}</h4>
+      <div class="profile-edit">
+        <div class="avatar big me" id="pf-avatar">${escapeHtml(initials(S.me.name))}</div>
+        <div class="profile-fields">
+          <label class="field">
+            <span>${escapeHtml(tr("settings.name"))}</span>
+            <input type="text" id="pf-name" maxlength="32" value="${escapeAttr(S.me.name)}">
+          </label>
+          <div class="profile-actions">
+            <button class="btn sm" id="pf-photo">${escapeHtml(tr("settings.photo"))}</button>
+            <button class="btn sm" id="pf-photo-clear">${escapeHtml(tr("settings.photoClear"))}</button>
+          </div>
+          <div class="hint" id="pf-hint">${escapeHtml(tr("settings.nameHint"))}</div>
+        </div>
+      </div>`;
+    const pfAv = $("pf-avatar");
+    const paintPfAv = () => {
+      pfAv.innerHTML = "";
+      if (S.me.avatar) {
+        const img = document.createElement("img");
+        img.src = S.me.avatar;
+        img.alt = S.me.name;
+        pfAv.appendChild(img);
+        pfAv.classList.add("has-photo");
+      } else {
+        pfAv.textContent = initials(S.me.name);
+        pfAv.classList.remove("has-photo");
+      }
+    };
+    paintPfAv();
+
+    const saveName = async () => {
+      const v = $("pf-name").value.trim();
+      if (!v || v === S.me.name) return;
       try {
-        // Perkecil di klien: avatar tidak perlu lebih dari 128px, dan ini
-        // menjaga frame Profile tetap kecil saat dikirim ke banyak peer.
-        const dataUrl = await downscaleImage(f, 128);
-        S.me = await invoke("set_my_avatar", { dataBase64: dataUrl });
+        S.me = await invoke("set_display_name", { name: v });
+        renderMe();
+        $("pf-hint").textContent = tr("settings.saved");
+      } catch (err) {
+        $("pf-hint").textContent = tr("settings.fail", { e: String(err) });
+      }
+    };
+    $("pf-name").onblur = saveName;
+    $("pf-name").onkeydown = (e) => { if (e.key === "Enter") saveName(); };
+
+    $("pf-photo").onclick = () => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "image/png,image/jpeg,image/webp,image/gif";
+      input.onchange = async () => {
+        const f = input.files && input.files[0];
+        if (!f) return;
+        try {
+          const dataUrl = await downscaleImage(f, 128);
+          S.me = await invoke("set_my_avatar", { dataBase64: dataUrl });
+          paintPfAv();
+          renderMe();
+          renderThreads();
+          $("pf-hint").textContent = tr("settings.photoSaved");
+        } catch (err) {
+          $("pf-hint").textContent = tr("settings.fail", { e: String(err) });
+        }
+      };
+      input.click();
+    };
+    $("pf-photo-clear").onclick = async () => {
+      try {
+        S.me = await invoke("clear_my_avatar");
         paintPfAv();
         renderMe();
         renderThreads();
-        $("pf-hint").textContent = "Foto profil disimpan.";
+        $("pf-hint").textContent = tr("settings.photoCleared");
       } catch (err) {
-        $("pf-hint").textContent = "Gagal: " + String(err);
+        $("pf-hint").textContent = tr("settings.fail", { e: String(err) });
       }
     };
-    input.click();
-  };
+  }
 
-  $("pf-pair").onclick = pairingModal;
-  $("pf-blocked").onclick = blockedModal;
+  function paintGeneral() {
+    pane.innerHTML = `
+      <h4>${escapeHtml(tr("settings.language"))}</h4>
+      <div class="row-line"><span>${escapeHtml(tr("settings.language"))}</span>
+        <select id="st-lang">
+          <option value="id">Bahasa Indonesia</option>
+          <option value="en">English</option>
+        </select>
+      </div>
+      <h4>${escapeHtml(tr("settings.startup"))}</h4>
+      <div class="row-line"><span>${escapeHtml(tr("settings.startup"))}</span>
+        <label class="toggle"><input type="checkbox" id="st-autostart"><span class="track"></span></label>
+      </div>
+      <div class="hint">${escapeHtml(tr("settings.startupHint"))}</div>
+      <h4>${escapeHtml(tr("settings.files"))}</h4>
+      <div class="row-line"><span>${escapeHtml(tr("settings.files"))}</span>
+        <button class="btn sm" id="pf-files">${escapeHtml(tr("settings.filesOpen"))}</button>
+      </div>
+      <div class="hint" id="pf-files-path">…</div>
+      <h4>${escapeHtml(tr("settings.pairing"))}</h4>
+      <div class="row-line"><span>${escapeHtml(tr("settings.pairing"))}</span>
+        <button class="btn sm" id="pf-pair">${escapeHtml(tr("settings.pairingBtn"))}</button>
+      </div>
+      <div class="row-line"><span>${escapeHtml(tr("blocked.title"))}</span>
+        <button class="btn sm" id="pf-blocked">${escapeHtml(tr("blocked.manage", { n: (S.blocked || []).length }))}</button>
+      </div>`;
 
-  // Lokasi penyimpanan: user perlu tahu file-nya ada di mana.
-  invoke("storage_info")
-    .then((si) => {
-      const el = $("pf-files-path");
-      if (el) el.textContent = si.filesDir;
-    })
-    .catch(() => {});
-  $("pf-files").onclick = async () => {
-    try {
-      const p = await invoke("open_files_dir");
-      await invoke("open_path", { path: p });
-    } catch (err) {
-      toast("Gagal buka folder", String(err));
-    }
-  };
+    $("st-lang").value = S.settings.lang || "id";
+    $("st-lang").onchange = (e) => { setLang(e.target.value); paint(); };
 
-  $("pf-photo-clear").onclick = async () => {
-    try {
-      S.me = await invoke("clear_my_avatar");
-      paintPfAv();
-      renderMe();
-      renderThreads();
-      $("pf-hint").textContent = "Foto profil dihapus, kembali ke inisial.";
-    } catch (err) {
-      $("pf-hint").textContent = "Gagal: " + String(err);
-    }
-  };
-
-  $("st-theme").value = s.theme;
-  $("st-theme").onchange = (e) => setTheme(e.target.value);
-  $("st-colors").onclick = (e) => {
-    const c = e.target.dataset.c;
-    if (!c) return;
-    [...$("st-colors").children].forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.c === c)));
-    S.settings.accent = c;
-    S.settings.bubble_out = c;
-    applySettings();
-    invoke("set_setting", { key: "accent", value: c }).catch(() => {});
-    invoke("set_setting", { key: "bubble_out", value: c }).catch(() => {});
-  };
-  $("st-radius").oninput = (e) => {
-    S.settings.radius = Number(e.target.value);
-    applySettings();
-    invoke("set_setting", { key: "radius", value: String(S.settings.radius) }).catch(() => {});
-  };
-  $("st-scale").oninput = (e) => {
-    S.settings.scale = Number(e.target.value);
-    applySettings();
-    invoke("set_setting", { key: "scale", value: String(S.settings.scale) }).catch(() => {});
-  };
-  // autostart: baca status aktual dari OS, jangan mengandalkan state UI.
-  invoke("autostart_enabled")
-    .then((on) => { const el = $("st-autostart"); if (el) el.checked = !!on; })
-    .catch(() => {});
-  $("st-autostart").onchange = async (e) => {
-    const on = e.target.checked;
-    try {
-      await invoke("set_autostart", { enabled: on });
-      toast("Startup", on ? "Dekat akan terbuka otomatis saat login." : "Autostart dimatikan.");
-    } catch (err) {
-      e.target.checked = !on;
-      toast("Gagal atur autostart", String(err));
-    }
-  };
-
-  // update: satu tombol dipakai dua tahap — cek, lalu unduh & pasang.
-  let pendingUpdate = null;
-  invoke("app_version")
-    .then((v) => { const el = $("st-version"); if (el) el.textContent = "v" + v; })
-    .catch(() => {});
-  $("st-update").onclick = async () => {
-    const btn = $("st-update");
-    const hint = $("st-update-hint");
-    if (pendingUpdate) {
-      btn.disabled = true;
-      btn.textContent = "Mengunduh…";
-      hint.textContent = "Mengunduh installer " + pendingUpdate.latest + "…";
+    invoke("autostart_enabled")
+      .then((on) => { const el = $("st-autostart"); if (el) el.checked = !!on; })
+      .catch(() => {});
+    $("st-autostart").onchange = async (e) => {
+      const on = e.target.checked;
       try {
-        await invoke("install_update", {
-          url: pendingUpdate.downloadUrl,
-          assetName: pendingUpdate.assetName,
-        });
-        hint.textContent = "Installer dijalankan. Dekat akan ditutup lalu dipasang ulang.";
+        await invoke("set_autostart", { enabled: on });
+        toast(tr("settings.startup"), on ? tr("toast.startupOn") : tr("toast.startupOff"));
       } catch (err) {
+        e.target.checked = !on;
+        toast(tr("toast.startupFail"), String(err));
+      }
+    };
+
+    invoke("storage_info")
+      .then((si) => {
+        const el = $("pf-files-path");
+        if (el) el.textContent = si.filesDir;
+      })
+      .catch(() => {});
+    $("pf-files").onclick = async () => {
+      try {
+        const p = await invoke("open_files_dir");
+        await invoke("open_path", { path: p });
+      } catch (err) {
+        toast(tr("file.openFail"), String(err));
+      }
+    };
+    $("pf-pair").onclick = pairingModal;
+    $("pf-blocked").onclick = blockedModal;
+  }
+
+  function paintAppearance() {
+    const s = S.settings;
+    const colors = ["#0b84ff", "#34c759", "#ff375f", "#af52de", "#ff9f0a", "#5e5ce6", "#2c2c2e", "#00c7be"];
+    pane.innerHTML = `
+      <h4>${escapeHtml(tr("settings.theme"))}</h4>
+      <div class="row-line"><span>${escapeHtml(tr("settings.theme"))}</span>
+        <select id="st-theme">
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </div>
+      <div class="row-line"><span>${escapeHtml(tr("settings.accent"))}</span>
+        <div class="swatches" id="st-colors">${colors.map((c) => `<button data-c="${c}" style="background:${c}" aria-pressed="${c === (s.bubble_out || s.accent)}"></button>`).join("")}</div>
+      </div>
+      <div class="row-line"><span>${escapeHtml(tr("settings.radius"))}</span>
+        <input type="range" id="st-radius" min="6" max="22" step="1" value="${s.radius}">
+      </div>
+      <div class="row-line"><span>${escapeHtml(tr("settings.scale"))}</span>
+        <input type="range" id="st-scale" min="0.5" max="1.6" step="0.05" value="${s.scale}">
+      </div>
+      <div class="hint">${escapeHtml(tr("settings.scaleHint"))}</div>
+      <div class="row-line"><span>${escapeHtml(tr("settings.sidebar"))}</span>
+        <input type="range" id="st-sidebar" min="200" max="520" step="2" value="${s.sidebar}">
+      </div>`;
+
+    $("st-theme").value = s.theme;
+    $("st-theme").onchange = (e) => { setTheme(e.target.value); paint(); };
+    $("st-colors").onclick = (e) => {
+      const c = e.target.dataset.c;
+      if (!c) return;
+      [...$("st-colors").children].forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.c === c)));
+      S.settings.accent = c;
+      S.settings.bubble_out = c;
+      applySettings();
+      invoke("set_setting", { key: "accent", value: c }).catch(() => {});
+      invoke("set_setting", { key: "bubble_out", value: c }).catch(() => {});
+    };
+    $("st-radius").oninput = (e) => {
+      S.settings.radius = Number(e.target.value);
+      applySettings();
+      invoke("set_setting", { key: "radius", value: String(S.settings.radius) }).catch(() => {});
+    };
+    $("st-scale").oninput = (e) => {
+      S.settings.scale = Number(e.target.value);
+      applySettings();
+      invoke("set_setting", { key: "scale", value: String(S.settings.scale) }).catch(() => {});
+    };
+    $("st-sidebar").oninput = (e) => setSidebarWidth(Number(e.target.value));
+  }
+
+  function paintBeta() {
+    pane.innerHTML = `
+      <h4>${escapeHtml(tr("settings.instance"))}</h4>
+      <div class="row-line"><span>${escapeHtml(tr("settings.instance"))}</span>
+        <div class="stepper">
+          <button class="btn sm" id="st-inst-minus" title="-">-</button>
+          <b id="st-inst-count">1</b>
+          <button class="btn sm" id="st-inst-plus" title="+">+</button>
+        </div>
+      </div>
+      <div class="hint" id="st-inst-hint">${escapeHtml(tr("settings.instanceHint", { max: 5 }))}</div>`;
+    const paintInstances = (info) => {
+      if (!info) return;
+      const count = $("st-inst-count");
+      if (count) count.textContent = String(info.count);
+      const minus = $("st-inst-minus");
+      const plus = $("st-inst-plus");
+      if (minus) minus.disabled = !info.main || info.count <= 1;
+      if (plus) plus.disabled = !info.main || info.count >= info.max;
+      const hint = $("st-inst-hint");
+      if (hint) {
+        hint.textContent = info.main
+          ? tr("settings.instanceHint", { max: info.max })
+          : tr("settings.instanceOnlyMain");
+      }
+    };
+    invoke("instances_info").then(paintInstances).catch(() => {});
+    $("st-inst-plus").onclick = async () => {
+      const btn = $("st-inst-plus");
+      btn.disabled = true;
+      try {
+        const info = await invoke("add_instance");
+        paintInstances(info);
+        toast(tr("settings.instanceAdded"), tr("settings.totalInstance", { n: info.count }));
+      } catch (err) {
+        toast(tr("settings.instanceFail"), String(err));
+        invoke("instances_info").then(paintInstances).catch(() => {});
+      }
+    };
+    $("st-inst-minus").onclick = async () => {
+      const btn = $("st-inst-minus");
+      btn.disabled = true;
+      try {
+        const info = await invoke("remove_instance");
+        paintInstances(info);
+        toast(tr("settings.instanceClosed"), tr("settings.totalInstance", { n: info.count }));
+      } catch (err) {
+        toast(tr("settings.instanceFail"), String(err));
+        invoke("instances_info").then(paintInstances).catch(() => {});
+      }
+    };
+  }
+
+  function paintAbout() {
+    pane.innerHTML = `
+      <h4>${escapeHtml(tr("settings.about"))}</h4>
+      <div class="row-line"><span>${escapeHtml(tr("settings.version"))} <b id="st-version">…</b></span>
+        <button class="btn sm" id="st-update">${escapeHtml(tr("settings.check"))}</button>
+      </div>
+      <div class="hint" id="st-update-hint">${escapeHtml(tr("settings.checkHint"))}</div>`;
+    let pendingUpdate = null;
+    invoke("app_version")
+      .then((v) => { const el = $("st-version"); if (el) el.textContent = "v" + v; })
+      .catch(() => {});
+    $("st-update").onclick = async () => {
+      const btn = $("st-update");
+      const hint = $("st-update-hint");
+      if (pendingUpdate) {
+        btn.disabled = true;
+        btn.textContent = tr("settings.downloading");
+        hint.textContent = tr("settings.downloadingHint", { v: pendingUpdate.latest });
+        try {
+          await invoke("install_update", {
+            url: pendingUpdate.downloadUrl,
+            assetName: pendingUpdate.assetName,
+          });
+          hint.textContent = tr("settings.installStarted");
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = tr("settings.download", { v: pendingUpdate.latest });
+          hint.textContent = tr("settings.updateFail", { e: String(err) });
+        }
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = tr("settings.checking");
+      hint.textContent = tr("settings.contacting");
+      try {
+        const u = await invoke("check_update");
+        if (!u.available) {
+          hint.textContent = tr("settings.upToDate", { v: u.current });
+          btn.textContent = tr("settings.check");
+        } else if (!u.downloadUrl) {
+          hint.textContent = tr("settings.noAsset", { v: u.latest });
+          btn.textContent = tr("settings.check");
+        } else {
+          pendingUpdate = u;
+          hint.textContent = tr("settings.updateAvailable", { v: u.latest });
+          btn.textContent = tr("settings.download", { v: u.latest });
+        }
+      } catch (err) {
+        hint.textContent = tr("settings.checkFail", { e: String(err) });
+        btn.textContent = tr("settings.check");
+      } finally {
         btn.disabled = false;
-        btn.textContent = "Unduh & pasang";
-        hint.textContent = "Gagal memasang update: " + String(err);
       }
-      return;
-    }
-    btn.disabled = true;
-    btn.textContent = "Memeriksa…";
-    hint.textContent = "Menghubungi GitHub…";
-    try {
-      const u = await invoke("check_update");
-      if (!u.available) {
-        hint.textContent = "Sudah versi terbaru (v" + u.current + ").";
-        btn.textContent = "Cek update";
-      } else if (!u.downloadUrl) {
-        hint.textContent = "Versi " + u.latest + " tersedia, tapi aset installer tidak ditemukan. Buka halaman rilis GitHub.";
-        btn.textContent = "Cek update";
-      } else {
-        pendingUpdate = u;
-        hint.textContent = "Versi " + u.latest + " tersedia.";
-        btn.textContent = "Unduh & pasang " + u.latest;
-      }
-    } catch (err) {
-      hint.textContent = "Gagal cek update: " + String(err);
-      btn.textContent = "Cek update";
-    } finally {
-      btn.disabled = false;
-    }
-  };
-  $("st-reset").onclick = () => {
-    S.settings = { theme: "light", accent: "#0b84ff", bubble_in: "", bubble_out: "", radius: 18, scale: 1 };
-    applySettings();
-    for (const [k, v] of Object.entries(S.settings)) invoke("set_setting", { key: k, value: String(v) }).catch(() => {});
-    settingsModal();
-  };
-  $("st-done").onclick = closeModal;
+    };
+  }
+
+  paint();
 }
 
 function blockedModal() {
@@ -1122,14 +2064,14 @@ function blockedModal() {
     const p = S.peers.find((x) => x.id === id);
     const name = p ? p.name : String(id).slice(0, 10);
     return `<div class="row-line"><span>${escapeAttr(name)}</span>
-      <button class="btn sm" data-unblock="${escapeAttr(id)}">Buka blokir</button></div>`;
+      <button class="btn sm" data-unblock="${escapeAttr(id)}">${escapeHtml(tr("menu.unblock"))}</button></div>`;
   }).join("");
   openModal(`
-    <div class="modal-head"><button class="modal-x" id="bl-x" title="Tutup">✕</button></div>
-    <h3>Kontak diblokir</h3>
-    ${ids.length ? rows : '<div class="hint">Tidak ada kontak yang diblokir.</div>'}
-    <div class="hint">Pesan dari kontak yang diblokir tetap terkirim dari sisi mereka, tapi tidak masuk ke perangkat ini.</div>
-    <div class="actions"><button class="btn primary" id="bl-done">Tutup</button></div>`);
+    <div class="modal-head"><button class="modal-x" id="bl-x" title="${escapeAttr(tr("btn.close"))}">✕</button></div>
+    <h3>${escapeHtml(tr("blocked.title"))}</h3>
+    ${ids.length ? rows : `<div class="hint">${escapeHtml(tr("blocked.empty"))}</div>`}
+    <div class="hint">${escapeHtml(tr("blocked.note"))}</div>
+    <div class="actions"><button class="btn primary" id="bl-done">${escapeHtml(tr("btn.close"))}</button></div>`);
   $("bl-x").onclick = closeModal;
   $("bl-done").onclick = closeModal;
   document.querySelectorAll("[data-unblock]").forEach((b) => {
@@ -1138,9 +2080,9 @@ function blockedModal() {
         S.blocked = await invoke("set_blocked", { peerId: b.dataset.unblock, blocked: false });
         await refreshThreads();
         blockedModal();
-        toast("Blokir dibuka", "");
+        toast(tr("block.off"), "");
       } catch (err) {
-        toast("Gagal", String(err));
+        toast(tr("block.fail"), String(err));
       }
     };
   });
@@ -1148,77 +2090,76 @@ function blockedModal() {
 
 /* ---------------- modal: chat / grup baru ---------------- */
 function newChatModal() {
-  // Semua peer ditampilkan, termasuk yang sudah punya chat. Menyembunyikan
-  // mereka membuat grup tidak bisa dibuat setelah DM-nya pernah dibuka —
-  // membuka chat kosong pun sudah cukup untuk "menghilangkan" peer dari daftar.
-  const dmWith = new Set(S.threads.filter((t) => t.kind === "dm").map((t) => t.id));
+  const dmWith = new Set(S.threads.filter((x) => x.kind === "dm").map((x) => x.id));
   const avail = S.peers.filter((p) => !isBlocked(p.id)).sort((a, b) => {
     if (a.online !== b.online) return a.online ? -1 : 1;
     return a.name.localeCompare(b.name);
   });
   if (!avail.length) {
-    openModal(`<h3>Chat baru</h3><div class="hint">Belum ada peer. Pastikan perangkat lain ada di WiFi/LAN yang sama dan aplikasinya terbuka.</div>
-      <div class="actions"><button class="btn primary" id="nc-close">Oke</button></div>`);
+    openModal(`<div class="modal-head"><button class="modal-x" id="nc-close-x" title="${escapeAttr(tr("btn.close"))}">✕</button></div>
+      <h3>${escapeHtml(tr("new.title"))}</h3><div class="hint">${escapeHtml(tr("new.noPeers"))}</div>
+      <div class="actions"><button class="btn primary" id="nc-close">${escapeHtml(tr("btn.ok"))}</button></div>`);
     $("nc-close").onclick = closeModal;
+    $("nc-close-x").onclick = closeModal;
     return;
   }
-  openModal(`<h3>Chat / grup baru</h3>
-    <div class="hint" style="margin:0 0 8px">Centang 1 orang untuk chat pribadi, 2+ untuk grup.</div>
-    <div id="nc-list">${avail.map((p) => `<label class="pick${p.online ? "" : " off"}"><input type="checkbox" value="${p.id}"${p.online ? "" : " disabled"}><span class="nm">${escapeAttr(p.name)}</span><span class="hint" style="margin:0">${p.online ? p.os : "offline"}${dmWith.has(p.id) ? " · sudah ada chat" : ""}</span></label>`).join("")}</div>
-    <div class="row-line"><span>Nama grup</span><input type="text" id="nc-name" placeholder="mis. Warkop"></div>
-    <div class="actions"><button class="btn" id="nc-cancel">Batal</button><button class="btn primary" id="nc-ok">Buat</button></div>`);
+  openModal(`<div class="modal-head"><button class="modal-x" id="nc-close-x" title="${escapeAttr(tr("btn.close"))}">✕</button></div>
+    <h3>${escapeHtml(tr("new.title"))}</h3>
+    <div class="hint" style="margin:0 0 8px">${escapeHtml(tr("new.hint"))}</div>
+    <div id="nc-list">${avail.map((p) => `<label class="pick${p.online ? "" : " off"}"><input type="checkbox" value="${p.id}"${p.online ? "" : " disabled"}><span class="nm">${escapeAttr(p.name)}</span><span class="hint" style="margin:0">${p.online ? p.os : tr("status.offline")}${dmWith.has(p.id) ? " · " + tr("new.exists") : ""}</span></label>`).join("")}</div>
+    <div class="row-line"><span>${escapeHtml(tr("new.groupName"))}</span><input type="text" id="nc-name" placeholder="${escapeAttr(tr("new.groupPlaceholder"))}"></div>
+    <div class="actions"><button class="btn" id="nc-cancel">${escapeHtml(tr("btn.cancel"))}</button><button class="btn primary" id="nc-ok">${escapeHtml(tr("new.create"))}</button></div>`);
+  $("nc-close-x").onclick = closeModal;
   $("nc-cancel").onclick = closeModal;
   $("nc-ok").onclick = async () => {
     const ids = [...$("nc-list").querySelectorAll("input:checked")].map((i) => i.value);
     if (!ids.length) return;
     try {
       if (ids.length === 1) {
-        const t = await invoke("open_dm", { peerId: ids[0] });
+        const th = await invoke("open_dm", { peerId: ids[0] });
         closeModal();
         await refreshThreads();
-        openThread(t.id);
+        openThread(th.id);
       } else {
-        const t = await invoke("create_group", { name: $("nc-name").value, members: ids });
+        const th = await invoke("create_group", { name: $("nc-name").value, members: ids });
         closeModal();
         await refreshThreads();
-        openThread(t.id);
+        openThread(th.id);
       }
     } catch (err) {
-      toast("Gagal", String(err));
+      toast(tr("block.fail"), String(err));
     }
   };
 }
 
 /* ---------------- modal: edit grup (admin) ---------------- */
 function removeThreadLocal(id) {
-  S.threads = S.threads.filter((t) => t.id !== id);
+  S.threads = S.threads.filter((th) => th.id !== id);
   S.messages.delete(id);
   if (S.active === id) {
     S.active = null;
     invoke("set_active", { threadId: null }).catch(() => {});
     const next = S.threads[0];
-    if (next) openThread(next.id);
-    else { renderHeader(); renderMessages(); }
+    if (next && !S.settings.home) openThread(next.id);
+    else { setView(true); renderHeader(); }
   }
   renderThreads();
   renderPeers();
 }
 
-function editGroupModal(t) {
-  if (!t) return;
-  t = S.threads.find((x) => x.id === t.id) || t;
+function editGroupModal(thread) {
+  if (!thread) return;
+  const th = S.threads.find((x) => x.id === thread.id) || thread;
   const meId = S.me.id;
-  // Grup lama belum punya creator — jangan kunci user dari grupnya sendiri.
-  const isAdmin = !t.creator || t.creator === meId;
+  const isAdmin = !th.creator || th.creator === meId;
 
   const nameOf = (id) => {
-    if (id === meId) return (S.me.name || "Kamu") + " (kamu)";
+    if (id === meId) return S.me.name || "";
     const p = S.peers.find((x) => x.id === id);
     return p ? p.name : String(id).slice(0, 10);
   };
 
-  // Admin bisa menambah peer yang belum jadi anggota; anggota biasa hanya lihat.
-  const candidates = t.members.slice();
+  const candidates = th.members.slice();
   if (isAdmin) {
     for (const p of S.peers) {
       if (!candidates.includes(p.id)) candidates.push(p.id);
@@ -1226,92 +2167,138 @@ function editGroupModal(t) {
   }
 
   const rows = candidates.map((id) => {
-    const isMember = t.members.includes(id);
+    const isMember = th.members.includes(id);
     const self = id === meId;
-    const isCreator = t.creator === id;
+    const isCreator = th.creator === id;
     const p = S.peers.find((x) => x.id === id);
     const online = self || !!(p && p.online);
-    const note = isCreator ? "pembuat grup" : online ? (p ? p.os : "kamu") : "offline";
+    const note = isCreator ? tr("editGroup.creator") : online ? (p ? p.os : "") : tr("status.offline");
     return `<label class="pick${online ? "" : " off"}">
       <input type="checkbox" value="${escapeAttr(id)}"${isMember ? " checked" : ""}${!isAdmin || self ? " disabled" : ""}>
       <span class="nm">${escapeAttr(nameOf(id))}</span>
-      <span class="hint" style="margin:0">${escapeAttr(note)}${isMember ? "" : " · bukan anggota"}</span>
+      <span class="hint" style="margin:0">${escapeAttr(note)}${isMember ? "" : " · " + tr("editGroup.notMember")}</span>
     </label>`;
   }).join("");
 
   openModal(`
-    <h3>Edit grup</h3>
-    <label class="field"><span>Nama grup</span>
-      <input type="text" id="eg-name" maxlength="48" value="${escapeAttr(t.name)}"${isAdmin ? "" : " disabled"}>
-    </label>
-    <div class="hint" style="margin:12px 0 6px">Anggota</div>
+    <div class="modal-head"><button class="modal-x" id="eg-close-x" title="${escapeAttr(tr("btn.close"))}">✕</button></div>
+    <h3>${escapeHtml(tr("editGroup.title"))}</h3>
+    <div class="profile-edit">
+      <div class="avatar big grp" id="eg-avatar">${escapeHtml(initials(th.name))}</div>
+      <div class="profile-fields">
+        <label class="field"><span>${escapeHtml(tr("editGroup.name"))}</span>
+          <input type="text" id="eg-name" maxlength="48" value="${escapeAttr(th.name)}"${isAdmin ? "" : " disabled"}>
+        </label>
+        <div class="profile-actions">
+          <button class="btn sm" id="eg-photo"${isAdmin ? "" : " disabled"}>${escapeHtml(tr("editGroup.photoPick"))}</button>
+          <button class="btn sm" id="eg-photo-clear"${isAdmin ? "" : " disabled"}>${escapeHtml(tr("editGroup.photoClear"))}</button>
+        </div>
+      </div>
+    </div>
+    <div class="hint" style="margin:12px 0 6px">${escapeHtml(tr("editGroup.members"))}</div>
     <div id="eg-list">${rows}</div>
-    <div class="hint">${isAdmin
-      ? "Kamu pembuat grup — centang untuk menambah, hapus centang untuk mengeluarkan, lalu Simpan."
-      : "Hanya pembuat grup yang bisa mengubah anggota."}</div>
+    <div class="hint">${escapeHtml(isAdmin ? tr("editGroup.adminHint") : tr("editGroup.memberHint"))}</div>
     <div class="actions" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
-      <button class="btn danger" id="eg-leave">Keluar grup</button>
-      ${isAdmin ? `<button class="btn danger" id="eg-delete">Hapus grup</button>` : ""}
+      <button class="btn danger" id="eg-leave">${escapeHtml(tr("editGroup.leave"))}</button>
+      ${isAdmin ? `<button class="btn danger" id="eg-delete">${escapeHtml(tr("editGroup.delete"))}</button>` : ""}
       <div style="display:flex;gap:8px;margin-left:auto">
-        <button class="btn" id="eg-cancel">Batal</button>
-        ${isAdmin ? `<button class="btn primary" id="eg-save">Simpan</button>` : ""}
+        <button class="btn" id="eg-cancel">${escapeHtml(tr("btn.cancel"))}</button>
+        ${isAdmin ? `<button class="btn primary" id="eg-save">${escapeHtml(tr("btn.save"))}</button>` : ""}
       </div>
     </div>`);
 
+  const egAv = $("eg-avatar");
+  let pendingAvatar = null;
+  const paintEgAv = (src) => {
+    egAv.innerHTML = "";
+    if (src) {
+      const img = document.createElement("img");
+      img.src = src;
+      img.alt = th.name;
+      egAv.appendChild(img);
+      egAv.classList.add("has-photo");
+    } else {
+      egAv.textContent = initials(th.name);
+      egAv.classList.remove("has-photo");
+    }
+  };
+  paintEgAv(th.avatar || null);
+
+  $("eg-close-x").onclick = closeModal;
   $("eg-cancel").onclick = closeModal;
 
   if (isAdmin) {
+    $("eg-photo").onclick = () => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "image/png,image/jpeg,image/webp,image/gif";
+      input.onchange = async () => {
+        const f = input.files && input.files[0];
+        if (!f) return;
+        try {
+          pendingAvatar = await downscaleImage(f, 256);
+          paintEgAv(pendingAvatar);
+        } catch (_) {}
+      };
+      input.click();
+    };
+    $("eg-photo-clear").onclick = () => {
+      pendingAvatar = "";
+      paintEgAv(null);
+    };
+
     $("eg-save").onclick = async () => {
       const ids = [...document.querySelectorAll("#eg-list input:checked")].map((i) => i.value);
       try {
         const upd = await invoke("update_group", {
-          threadId: t.id,
+          threadId: th.id,
           name: $("eg-name").value,
           members: ids,
+          avatar: pendingAvatar,
         });
         closeModal();
         await refreshThreads();
         if (S.active === upd.id) renderHeader();
-        toast("Grup disimpan", upd.members.length + " anggota");
+        toast(tr("editGroup.saved"), String(upd.members.length));
       } catch (err) {
-        toast("Gagal simpan grup", String(err));
+        toast(tr("editGroup.saveFail"), String(err));
       }
     };
 
     $("eg-delete").onclick = async () => {
       const ok = await confirmModal({
-        title: "Hapus grup",
-        body: `Grup "${t.name}" akan dihapus untuk semua anggota yang sedang online.`,
-        confirmLabel: "Hapus",
+        title: tr("editGroup.delTitle"),
+        body: tr("editGroup.delBody", { name: th.name }),
+        confirmLabel: tr("btn.delete"),
         danger: true,
       });
-      if (!ok) return editGroupModal(t);
+      if (!ok) return editGroupModal(th);
       try {
-        await invoke("delete_group", { threadId: t.id });
+        await invoke("delete_group", { threadId: th.id });
         closeModal();
-        removeThreadLocal(t.id);
-        toast("Grup dihapus", t.name);
+        removeThreadLocal(th.id);
+        toast(tr("editGroup.delDone"), th.name);
       } catch (err) {
-        toast("Gagal hapus grup", String(err));
+        toast(tr("editGroup.delFail"), String(err));
       }
     };
   }
 
   $("eg-leave").onclick = async () => {
     const ok = await confirmModal({
-      title: "Keluar grup",
-      body: `Kamu akan keluar dari "${t.name}". Riwayat grup di perangkat ini ikut dihapus.`,
-      confirmLabel: "Keluar",
+      title: tr("editGroup.leaveTitle"),
+      body: tr("editGroup.leaveBody", { name: th.name }),
+      confirmLabel: tr("editGroup.leaveBtn"),
       danger: true,
     });
-    if (!ok) return editGroupModal(t);
+    if (!ok) return editGroupModal(th);
     try {
-      await invoke("leave_group", { threadId: t.id });
+      await invoke("leave_group", { threadId: th.id });
       closeModal();
-      removeThreadLocal(t.id);
-      toast("Keluar grup", t.name);
+      removeThreadLocal(th.id);
+      toast(tr("editGroup.leaveDone"), th.name);
     } catch (err) {
-      toast("Gagal keluar grup", String(err));
+      toast(tr("editGroup.leaveFail"), String(err));
     }
   };
 }
@@ -1324,19 +2311,19 @@ async function wireEvents() {
     const arr = S.messages.get(threadId);
     if (!arr.some((m) => m.id === message.id)) arr.push(message);
     if (thread) {
-      const i = S.threads.findIndex((t) => t.id === thread.id);
+      const i = S.threads.findIndex((x) => x.id === thread.id);
       if (i >= 0) S.threads[i] = thread; else S.threads.unshift(thread);
       S.threads.sort((a, b) => b.last_ts - a.last_ts);
     }
-    if (S.active === threadId) {
+    if (S.active === threadId && !S.settings.home) {
       renderMessages();
       renderThreads();
       if (!message.mine) invoke("mark_read", { threadId }).catch(() => {});
     } else {
       renderThreads();
       if (notify) {
-        toast(message.from_name, message.body.slice(0, 90));
-        document.title = "● " + baseTitle() + " — pesan baru";
+        toast(message.from_name, (message.body || "").slice(0, 90));
+        document.title = "● " + baseTitle() + " — " + tr("toast.newMsg");
       }
     }
   });
@@ -1344,32 +2331,69 @@ async function wireEvents() {
   await listen("lc://ack", ({ payload }) => {
     for (const arr of S.messages.values()) {
       const m = arr.find((x) => x.id === payload.messageId);
-      if (m) { m.delivered = true; }
+      if (m) m.delivered = true;
     }
-    const el = document.querySelector(`.meta[data-for="${payload.messageId}"]`);
-    if (el) el.innerHTML = 'Terkirim <span class="tick">✓✓</span>';
+    const el = document.querySelector(`.meta[data-for="${payload.messageId}"][data-last="1"]`);
+    if (el) el.innerHTML = tickHtml({ delivered: true, read: false });
   });
 
   await listen("lc://read", ({ payload }) => {
     const arr = S.messages.get(payload.threadId) || [];
-    arr.forEach((m) => { if (m.mine && m.ts <= payload.upToTs) { m.delivered = true; m.read = true; } });
-    document.querySelectorAll("#messages .meta").forEach((el) => {
-      const m = arr.find((x) => x.id === el.dataset.for);
-      if (m && m.read) el.innerHTML = tickHtml(m);
+    let changed = false;
+    arr.forEach((m) => {
+      if (m.mine && m.ts <= payload.upToTs && !m.read) {
+        m.delivered = true;
+        m.read = true;
+        changed = true;
+      }
     });
+    if (!changed) return;
+    const el = document.querySelector(`#messages .meta[data-for][data-last="1"]`);
+    if (!el) return;
+    const m = arr.find((x) => x.id === el.dataset.for);
+    if (m) el.innerHTML = tickHtml(m);
+  });
+
+  await listen("lc://reaction", ({ payload }) => {
+    const arr = S.messages.get(payload.threadId) || [];
+    const m = arr.find((x) => x.id === payload.messageId);
+    if (!m) return;
+    m.reactions = m.reactions || [];
+    const i = m.reactions.findIndex(
+      (r) => r.from_id === payload.from && r.emoji === payload.emoji
+    );
+    if (payload.add && i < 0) {
+      m.reactions.push({
+        emoji: payload.emoji,
+        from_id: payload.from,
+        from_name: payload.fromName || "",
+      });
+    } else if (!payload.add && i >= 0) {
+      m.reactions.splice(i, 1);
+    }
+    if (S.active === payload.threadId && !S.settings.home) renderMessages();
+  });
+
+  await listen("lc://msg-deleted", ({ payload }) => {
+    removeMessageLocal(payload.threadId, payload.messageId);
   });
 
   await listen("lc://typing", ({ payload }) => {
     const key = payload.threadId;
+    clearTimeout(S.typingTimers.get(key));
     if (payload.on) {
       const p = S.peers.find((x) => x.id === payload.from);
-      S.typing.set(key, p ? p.name : "seseorang");
-      setTimeout(() => {
-        if (S.typing.get(key)) { S.typing.delete(key); if (S.active === key) renderHeader(); }
-      }, 4000);
+      S.typing.set(key, p ? p.name : "");
+      S.typingTimers.set(key, setTimeout(() => {
+        S.typing.delete(key);
+        renderThreads();
+        if (S.active === key) renderHeader();
+      }, 4000));
     } else {
       S.typing.delete(key);
     }
+    // Sidebar ikut menampilkan status mengetik, bukan hanya header.
+    renderThreads();
     if (S.active === key) renderHeader();
   });
 
@@ -1380,37 +2404,36 @@ async function wireEvents() {
     renderThreads();
   });
 
-  // Status diubah dari menu tray (Show / Set status / Exit).
   await listen("lc://my-status", ({ payload }) => {
     if (!S.me || !payload || !payload.status) return;
+    autoIdle = false;
     S.me.status = payload.status;
     renderMe();
+    scheduleAutoIdle();
   });
 
-  // admin mengubah nama/anggota grup
   await listen("lc://group-updated", ({ payload }) => {
     const thread = payload.thread;
     if (!thread) return;
-    const i = S.threads.findIndex((t) => t.id === thread.id);
+    const i = S.threads.findIndex((x) => x.id === thread.id);
     if (i >= 0) S.threads[i] = thread;
     else S.threads.unshift(thread);
     S.threads.sort((a, b) => b.last_ts - a.last_ts);
     renderThreads();
     renderHeader();
-    toast("Grup diperbarui", thread.name);
+    toast(tr("toast.groupUpdated"), thread.name);
   });
 
   await listen("lc://group-removed", ({ payload }) => {
     removeThreadLocal(payload.threadId);
-    toast("Dikeluarkan dari grup", "Kamu tidak lagi menjadi anggota grup ini.");
+    toast(tr("toast.groupRemoved"), tr("toast.groupRemovedHint"));
   });
 
   await listen("lc://group-deleted", ({ payload }) => {
     removeThreadLocal(payload.threadId);
-    toast("Grup dihapus", "Pembuat grup menghapus grup ini.");
+    toast(tr("toast.groupDeleted"), tr("toast.groupDeletedHint"));
   });
 
-  // Klik "Buka" di popup notifikasi → buka thread yang dimaksud.
   await listen("lc://open-thread", ({ payload }) => {
     if (payload && payload.threadId) openThread(payload.threadId);
   });
@@ -1419,7 +2442,7 @@ async function wireEvents() {
     const arr = S.messages.get(payload.threadId) || [];
     if (!arr.some((m) => m.id === payload.message.id)) arr.push(payload.message);
     S.messages.set(payload.threadId, arr);
-    if (S.active === payload.threadId) renderMessages();
+    if (S.active === payload.threadId && !S.settings.home) renderMessages();
     refreshThreads().catch(() => {});
   });
 
@@ -1429,13 +2452,13 @@ async function wireEvents() {
     if (!arr.some((m) => m.id === message.id)) arr.push(message);
     S.messages.set(threadId, arr);
     if (thread) {
-      const i = S.threads.findIndex((t) => t.id === thread.id);
+      const i = S.threads.findIndex((x) => x.id === thread.id);
       if (i >= 0) S.threads[i] = thread; else S.threads.unshift(thread);
       S.threads.sort((a, b) => b.last_ts - a.last_ts);
     }
-    if (S.active === threadId) renderMessages();
+    if (S.active === threadId && !S.settings.home) renderMessages();
     renderThreads();
-    toast(`📎 ${message.from_name}`, "mengirim " + message.attachment.name);
+    toast(`📎 ${message.from_name}`, tr("toast.fileIn", { name: message.attachment.name }));
   });
 
   await listen("lc://file-progress", ({ payload }) => {
@@ -1455,33 +2478,30 @@ async function wireEvents() {
     if (i >= 0) arr[i] = payload.message; else arr.push(payload.message);
     S.messages.set(payload.threadId, arr);
     fileProgress.delete(payload.message.id);
-    if (S.active === payload.threadId) renderMessages();
+    if (S.active === payload.threadId && !S.settings.home) renderMessages();
   });
 
   await listen("lc://file-failed", ({ payload }) => {
-    toast("Transfer gagal", `${payload.name || payload.id}: ${payload.reason}`);
+    toast(tr("file.failed"), `${payload.name || payload.id}: ${payload.reason}`);
   });
 
-  // drag & drop file dari OS → kirim ke thread aktif
   const clearDragOver = () => {
     const box = document.getElementById("messages");
     if (box) box.classList.remove("drag-over");
   };
 
   await listen("tauri://drag-drop", async (ev) => {
-    // drag-leave tidak selalu dikirim setelah drop (Windows/WebView2), jadi
-    // bersihkan outline dashed di sini juga.
     clearDragOver();
     const paths = (ev.payload && ev.payload.paths) || [];
     if (!paths.length) return;
-    if (!S.active) return toast("Pilih chat dulu", "Jatuhkan file setelah membuka percakapan");
-    const t = S.threads.find((x) => x.id === S.active);
-    if (t && t.kind !== "dm") return toast("Belum bisa", "Kirim file untuk sementara hanya di chat pribadi");
+    if (!S.active) return toast(tr("toast.pickChat"), tr("file.dropHint"));
+    const th = S.threads.find((x) => x.id === S.active);
+    if (th && th.kind !== "dm") return toast(tr("file.dmOnly"), tr("file.dmOnlyHint"));
     for (const path of paths) {
       try {
         await invoke("send_file_path", { threadId: S.active, path });
       } catch (err) {
-        toast("Gagal kirim file", String(err));
+        toast(tr("file.sendFail"), String(err));
       }
     }
   });
@@ -1489,12 +2509,35 @@ async function wireEvents() {
     document.getElementById("messages").classList.add("drag-over");
   });
   await listen("tauri://drag-leave", clearDragOver);
-  // Fallback kalau event drag dari Tauri tidak lengkap.
   window.addEventListener("drop", clearDragOver);
   window.addEventListener("dragend", clearDragOver);
   window.addEventListener("blur", clearDragOver);
 
-  await listen("lc://warn", ({ payload }) => toast("Info", payload.message));
+  await listen("lc://warn", ({ payload }) => toast(tr("toast.info"), payload.message));
+}
+
+/* ---------------- sidebar resize ---------------- */
+function initSidebarResize() {
+  const bar = $("sidebar-resizer");
+  let startX = 0, startW = 0, dragging = false;
+  bar.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    dragging = true;
+    startX = e.clientX;
+    startW = S.settings.sidebar || 300;
+    bar.classList.add("dragging");
+    document.body.classList.add("resizing");
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!dragging) return;
+    setSidebarWidth(startW + (e.clientX - startX));
+  });
+  window.addEventListener("mouseup", () => {
+    if (!dragging) return;
+    dragging = false;
+    bar.classList.remove("dragging");
+    document.body.classList.remove("resizing");
+  });
 }
 
 /* ---------------- boot ---------------- */
@@ -1505,82 +2548,148 @@ async function boot() {
   S.peers = b.peers;
   S.blocked = b.blocked || [];
   S.settings = Object.assign(S.settings, b.settings || {});
+  // Selalu mulai di Home, bukan langsung ke chat terakhir.
+  S.settings.home = true;
+  S.settings.lang = S.settings.lang === "en" ? "en" : "id";
   applySettings();
+  syncStaticText();
+  setView(true);
   renderAll();
   await wireEvents();
+  initSidebarResize();
 
-  // input & tombol
   const input = $("input");
-  input.addEventListener("input", () => { autosize(); updateSendState(); startTyping(); });
+
+  let mentionState = null;
+  const mentionPop = $("mention-pop");
+  const hideMentions = () => { mentionState = null; mentionPop.hidden = true; };
+  const maybeMentions = () => {
+    const th = S.threads.find((x) => x.id === S.active);
+    if (!th || th.kind !== "group") return hideMentions();
+    const pos = input.selectionStart == null ? input.value.length : input.selectionStart;
+    const before = input.value.slice(0, pos);
+    const m = before.match(/@([^@\s]*)$/);
+    if (!m) return hideMentions();
+    const q = m[1].toLowerCase();
+    const members = th.members
+      .filter((id) => id !== S.me.id)
+      .map((id) => {
+        const p = S.peers.find((x) => x.id === id);
+        return { id, name: p ? p.name : String(id).slice(0, 6), online: !!(p && p.online) };
+      })
+      .filter((x) => x.name.toLowerCase().includes(q))
+      .slice(0, 6);
+    if (!members.length) return hideMentions();
+    mentionState = { start: pos - m[0].length, end: pos };
+    mentionPop.innerHTML = members
+      .map((x) => `<button class="mention-item" data-id="${escapeAttr(x.id)}">${escapeAttr(x.name)}<span class="sub">${x.online ? tr("status.online") : tr("status.offline")}</span></button>`)
+      .join("");
+    const r = input.getBoundingClientRect();
+    mentionPop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 220)) + "px";
+    mentionPop.style.top = Math.max(8, r.top - Math.min(210, members.length * 34 + 10) - 6) + "px";
+    mentionPop.hidden = false;
+  };
+  mentionPop.onclick = (e) => {
+    const b2 = e.target.closest("[data-id]");
+    if (!b2 || !mentionState) return;
+    const p = S.peers.find((x) => x.id === b2.dataset.id);
+    if (!p) return hideMentions();
+    const before = input.value.slice(0, mentionState.start);
+    const after = input.value.slice(mentionState.end);
+    const text = "@" + p.name + " ";
+    input.value = before + text + after;
+    const caret = before.length + text.length;
+    input.setSelectionRange(caret, caret);
+    hideMentions();
+    input.focus();
+    autosize();
+    updateSendState();
+  };
+
+  input.addEventListener("input", () => { autosize(); updateSendState(); startTyping(); maybeMentions(); });
   input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") hideMentions();
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
   });
   $("btn-send").onclick = sendMessage;
+  $("reply-bar-x").onclick = clearReply;
+  $("messages").addEventListener("dblclick", (e) => {
+    if (!S.active) return;
+    if (e.target.closest(".reactions, .img-card, .file-card")) return;
+    const arr = S.messages.get(S.active) || [];
+    const row = e.target.closest(".row");
+    const m = row ? arr.find((x) => x.id === row.dataset.msg) : arr[arr.length - 1];
+    if (m) setReplyTo(m);
+  });
+
+  ["mousemove", "mousedown", "keydown", "wheel", "touchstart", "focus"].forEach((ev) =>
+    window.addEventListener(ev, markActivity, { passive: true })
+  );
+  scheduleAutoIdle();
   $("search").addEventListener("input", (e) => { S.filter = e.target.value; renderThreads(); renderPeers(); });
   $("btn-new").onclick = newChatModal;
   $("btn-settings").onclick = settingsModal;
+  $("btn-home").onclick = goHome;
+  $("home-new").onclick = newChatModal;
+  $("home-settings").onclick = () => settingsModal("profile");
+  // "Cek update" langsung membuka Pengaturan → Tentang, bukan tab terakhir.
+  $("home-update").onclick = () => settingsModal("about");
   $("btn-attach").onclick = async () => {
-    if (!S.active) return toast("Pilih chat dulu", "Lampiran butuh percakapan aktif");
-    if (isBlocked(S.active)) return toast("Kontak diblokir", "Buka blokir dulu untuk mengirim file");
+    if (!S.active) return toast(tr("toast.pickChat"), tr("toast.attachNeed"));
+    if (isBlocked(S.active)) return toast(tr("chat.blocked"), tr("chat.placeholder.blocked"));
     try {
       const r = await invoke("send_file", { threadId: S.active });
       if (r === "dibatalkan") return;
     } catch (err) {
-      toast("Gagal kirim file", String(err));
+      toast(tr("file.sendFail"), String(err));
     }
   };
   $("btn-call").onclick = () => {
-    const t = S.threads.find((x) => x.id === S.active);
-    if (!t) return toast("Pilih chat dulu", "Panggilan butuh percakapan aktif");
+    const th = S.threads.find((x) => x.id === S.active);
+    if (!th) return toast(tr("call.pick"), tr("call.needChat"));
 
-    // Peserta = anggota thread yang sedang online.
-    if (t.kind === "dm" && isBlocked(t.id)) {
-      return toast("Kontak diblokir", "Buka blokir dulu untuk menelepon");
+    if (th.kind === "dm" && isBlocked(th.id)) {
+      return toast(tr("call.blocked"), tr("call.blockedHint"));
     }
-    const ids = t.kind === "dm" ? [t.id] : t.members && t.members.length ? t.members : [t.id];
+    const ids = th.kind === "dm" ? [th.id] : th.members && th.members.length ? th.members : [th.id];
     const online = ids.filter((id) => !isBlocked(id) && S.peers.some((p) => p.id === id && p.online));
-    if (!online.length) return toast("Tidak ada yang online", "Peer harus online untuk dipanggil");
+    if (!online.length) return toast(tr("call.none"), tr("call.noneHint"));
 
-    window.DekatCall.startCall(online, t.name);
+    window.DekatCall.startCall(online, th.name);
   };
   $("btn-info").onclick = (e) => {
-    const t = S.threads.find((x) => x.id === S.active);
-    if (!t) return;
-    // Menu aksi cepat; "Bersihkan chat" ada di sini supaya tidak perlu
-    // tahu soal klik-kanan di daftar percakapan.
+    const th = S.threads.find((x) => x.id === S.active);
+    if (!th) return;
     const r = e.currentTarget.getBoundingClientRect();
     showMenu(r.right - 210, r.bottom + 6, [
-      { label: "Info percakapan", run: () => threadInfoModal(t) },
-      ...(t.kind === "group"
-        ? [{ label: "Edit grup…", run: () => editGroupModal(t) }]
+      { label: tr("menu.threadInfo"), run: () => threadInfoModal(th) },
+      ...(th.kind === "group"
+        ? [{ label: tr("menu.editGroup"), run: () => editGroupModal(th) }]
         : [
-            { label: isBlocked(t.id) ? "Buka blokir" : "Blokir kontak", danger: !isBlocked(t.id), run: () => toggleBlock(t) },
-            { label: "Hapus percakapan…", danger: true, run: () => deleteConversationFlow(t) },
+            { label: isBlocked(th.id) ? tr("menu.unblock") : tr("menu.block"), danger: !isBlocked(th.id), run: () => toggleBlock(th) },
+            { label: tr("menu.deleteChat"), danger: true, run: () => deleteConversationFlow(th) },
           ]),
-      { label: "Bersihkan chat…", danger: true, run: () => clearChatFlow(t) },
+      { label: tr("menu.clearChat"), danger: true, run: () => clearChatFlow(th) },
     ]);
   };
 
-  function threadInfoModal(t) {
-    openModal(`<h3>${threadName(t)}</h3>
-      <div class="row-line"><span>Jenis</span><span>${t.kind}</span></div>
-      <div class="row-line"><span>Id</span><span>${t.id}</span></div>
-      <div class="row-line"><span>Anggota</span><span>${t.members.length || "-"}</span></div>
-      <div class="hint">Zoom: Ctrl + scroll / Ctrl +/-. Window bisa di-resize.</div>
-      <div class="actions"><button class="btn primary" id="info-ok">Tutup</button></div>`);
+  function threadInfoModal(th) {
+    openModal(`<div class="modal-head"><button class="modal-x" id="info-x" title="${escapeAttr(tr("btn.close"))}">✕</button></div>
+      <h3>${escapeHtml(threadName(th))}</h3>
+      <div class="row-line"><span>${escapeHtml(tr("info.type"))}</span><span>${escapeHtml(th.kind)}</span></div>
+      <div class="row-line"><span>${escapeHtml(tr("info.id"))}</span><span>${escapeHtml(th.id)}</span></div>
+      <div class="row-line"><span>${escapeHtml(tr("info.members"))}</span><span>${th.members.length || "-"}</span></div>
+      <div class="hint">${escapeHtml(tr("info.hint"))}</div>
+      <div class="actions"><button class="btn primary" id="info-ok">${escapeHtml(tr("btn.close"))}</button></div>`);
     $("info-ok").onclick = closeModal;
-  };
+    $("info-x").onclick = closeModal;
+  }
 
-  // menu status — buka dari badge dot avatar maupun pill status di bawah nama
   const openStatusMenu = (e) => {
     const r = e.currentTarget.getBoundingClientRect();
     showMenu(r.left, r.bottom + 4, ["online", "idle", "dnd"].map((s) => ({
       label: STATUS_LABEL[s],
-      run: async () => {
-        await invoke("set_status", { status: s });
-        S.me.status = s;
-        renderMe();
-      },
+      run: () => setManualStatus(s),
     })));
   };
   $("status-btn").onclick = openStatusMenu;
@@ -1598,37 +2707,34 @@ async function boot() {
   }
   renderEmojiPicker();
   pop.onclick = (e) => {
-    const b = e.target.closest("button");
-    if (!b) return;
-    if (b.dataset.cat) {
-      activeCat = b.dataset.cat;
+    const b2 = e.target.closest("button");
+    if (!b2) return;
+    if (b2.dataset.cat) {
+      activeCat = b2.dataset.cat;
       renderEmojiPicker();
       return;
     }
-    if (!b.dataset.e) return;
-    input.value += b.dataset.e;
+    if (!b2.dataset.e) return;
+    input.value += b2.dataset.e;
     autosize();
     updateSendState();
     input.focus();
   };
-  // Paste gambar (Ctrl+V): dibaca dari clipboard OS lewat Rust.
-  // Webview tidak menyerahkan gambar clipboard ke JavaScript, jadi jalur ini
-  // harus lewat command. Kalau clipboard berisi teks, biarkan paste normal.
   input.addEventListener("paste", async (ev) => {
-    const t = S.threads.find((x) => x.id === S.active);
-    if (!t) return; // biar tidak menelan paste teks saat belum ada chat aktif
+    const th = S.threads.find((x) => x.id === S.active);
+    if (!th) return;
     let path = null;
     try {
       path = await invoke("paste_image_from_clipboard");
     } catch (_) {
       path = null;
     }
-    if (!path) return; // clipboard bukan gambar → paste teks berjalan seperti biasa
+    if (!path) return;
     ev.preventDefault();
     try {
-      await invoke("send_file_path", { threadId: t.id, path });
+      await invoke("send_file_path", { threadId: th.id, path });
     } catch (err) {
-      toast("Gagal kirim gambar", String(err));
+      toast(tr("file.sendFail"), String(err));
     }
   });
 
@@ -1636,20 +2742,21 @@ async function boot() {
     const r = e.currentTarget.getBoundingClientRect();
     pop.hidden = !pop.hidden;
     if (pop.hidden) return;
-    // jaga picker tetap di dalam window
-    const w = 340, h = 300;
-    pop.style.left = Math.max(8, Math.min(r.left - w + 40, window.innerWidth - w - 8)) + "px";
-    pop.style.top = Math.max(8, r.top - h - 8) + "px";
+    // Picker menempel tepat di atas tombol emoji, rata kanan dengan tombol.
+    const w = 340, hgt = 288;
+    const left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8));
+    const top = Math.max(8, r.top - hgt - 8);
+    pop.style.left = left + "px";
+    pop.style.top = top + "px";
   };
 
-  // klik di luar menu / emoji
   document.addEventListener("mousedown", (e) => {
     if (!$("ctx-menu").hidden && !$("ctx-menu").contains(e.target)) $("ctx-menu").hidden = true;
     if (!pop.hidden && !pop.contains(e.target) && e.target.id !== "btn-emoji") pop.hidden = true;
+    if (!mentionPop.hidden && !mentionPop.contains(e.target)) hideMentions();
   });
   $("modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") closeModal(); });
 
-  // zoom: Ctrl +/-/0 dan Ctrl+wheel
   window.addEventListener("keydown", (e) => {
     if (!(e.ctrlKey || e.metaKey)) return;
     if (e.key === "+" || e.key === "=") { e.preventDefault(); setScale(S.settings.scale + 0.1); }
@@ -1657,27 +2764,33 @@ async function boot() {
     else if (e.key === "0") { e.preventDefault(); setScale(1); }
     else if (e.key.toLowerCase() === "k") { e.preventDefault(); $("search").focus(); }
   });
-  // Ctrl + scroll di mana saja (chat, sidebar, header) ikut men-zoom teks chat
   window.addEventListener("wheel", (e) => {
     if (!(e.ctrlKey || e.metaKey)) return;
+    if (!$("lightbox").hidden) return;
     e.preventDefault();
     setScale(S.settings.scale + (e.deltaY > 0 ? -0.1 : 0.1));
   }, { passive: false });
 
+  // Esc: kembali ke Home (bukan menutup aplikasi).
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!$("lightbox").hidden) return;
+    if (!$("modal").hidden) { closeModal(); return; }
+    if (!pop.hidden) { pop.hidden = true; return; }
+    if (!$("ctx-menu").hidden) { $("ctx-menu").hidden = true; return; }
+    if (!S.settings.home) goHome();
+  });
+
   document.title = baseTitle();
   window.addEventListener("focus", () => { document.title = baseTitle(); });
 
-  // voice call
   if (window.DekatCall) {
-    // Beri call.js cara menerjemahkan peer id → nama tampilan.
     window.DekatCall.setNameResolver(
       (id) => (S.peers.find((p) => p.id === id) || {}).name || String(id).slice(0, 6)
     );
     await window.DekatCall.init();
   }
 
-  // buka thread terakhir kalau ada
-  if (S.threads.length) openThread(S.threads[0].id);
   setInterval(refreshThreads, 15000); // sinkron ringan (presence/status)
 }
 

@@ -9,7 +9,7 @@
 <body>
 <div class="app" id="app" data-theme="light">
 
-  <aside class="sidebar">
+  <aside class="sidebar" id="sidebar">
     <div class="me-card">
       <div class="avatar-wrap">
         <div class="avatar me" id="me-avatar">R</div>
@@ -21,6 +21,9 @@
           <span class="sq" id="me-status-dot"></span><span id="me-status-text">Online</span>
         </button>
       </div>
+      <button class="icon-btn" id="btn-home" title="Home (Esc)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/></svg>
+      </button>
       <button class="icon-btn" id="btn-settings" title="Pengaturan">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1A1.7 1.7 0 008 19.4a1.7 1.7 0 00-1.9.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.5-1H2a2 2 0 110-4h.1A1.7 1.7 0 004.6 8a1.7 1.7 0 00-.3-1.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.9.3H9a1.7 1.7 0 001-1.5V2a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.9-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.9V9a1.7 1.7 0 001.5 1H22a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>
       </button>
@@ -43,8 +46,21 @@
       <ul id="peer-list" class="threads peers"></ul>
     </div>
   </aside>
+  <div class="sidebar-resizer" id="sidebar-resizer" title="Geser untuk ubah lebar sidebar"></div>
 
   <section class="panel">
+    <div class="home" id="home" hidden>
+      <img class="home-logo" id="home-logo" src="icons/icon.png" alt="Dekat">
+      <div class="home-title">Dekat</div>
+      <div class="home-desc" id="home-desc">Chat, kirim file, dan telepon suara lewat WiFi/LAN. Tanpa server, tanpa akun.</div>
+      <div class="home-actions">
+        <button class="btn primary" id="home-new">Chat baru</button>
+        <button class="btn" id="home-update">Cek update</button>
+        <button class="btn" id="home-settings">Pengaturan</button>
+      </div>
+      <div class="home-version" id="home-version"></div>
+    </div>
+
     <header class="panel-head" id="panel-head">
       <div class="avatar sm" id="head-avatar">?</div>
       <div class="head-meta">
@@ -52,7 +68,7 @@
         <div class="head-status" id="head-status">—</div>
       </div>
       <button class="icon-btn" id="btn-call" title="Panggilan suara">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M15 10l4.5-2.6v9.2L15 14z"/><rect x="3" y="6" width="12" height="12" rx="2.4"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.79 19.79 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
       </button>
       <button class="icon-btn" id="btn-info" title="Info thread">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="7.6" r="1" fill="currentColor" stroke="none"/></svg>
@@ -65,6 +81,14 @@
         <div>Pilih percakapan di kiri</div>
         <div class="empty-sub">Semua jalan di jaringan lokal, tanpa internet</div>
       </div>
+    </div>
+
+    <div class="reply-bar" id="reply-bar" hidden>
+      <div class="reply-bar-main">
+        <div class="reply-bar-name" id="reply-bar-name"></div>
+        <div class="reply-bar-text" id="reply-bar-text"></div>
+      </div>
+      <button class="reply-bar-x" id="reply-bar-x" title="Batal balas">✕</button>
     </div>
 
     <footer class="chatbar" id="chatbar">
@@ -85,8 +109,10 @@
 </div>
 
 <div class="emoji-pop" id="emoji-pop" hidden></div>
+<div class="mention-pop" id="mention-pop" hidden></div>
 <div class="menu" id="ctx-menu" hidden></div>
 <div class="toasts" id="toasts"></div>
+<div class="lightbox" id="lightbox" hidden></div>
 
 <div class="modal-backdrop" id="modal" hidden>
   <div class="modal" id="modal-box"></div>
