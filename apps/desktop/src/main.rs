@@ -376,6 +376,7 @@ fn open_dm(state: State<AppState>, peerId: String) -> Result<Thread, String> {
         name,
         members: vec![peerId],
         creator: String::new(),
+        avatar: String::new(),
         last_ts: 0,
         unread: 0,
         manual_unread: false,
@@ -411,6 +412,7 @@ fn create_group(
         },
         members: all,
         creator: st.node.id().to_string(),
+        avatar: String::new(),
         last_ts: 0,
         unread: 0,
         manual_unread: false,
@@ -586,6 +588,58 @@ fn clear_chat(
         .map_err(e2s)
 }
 
+/// Hapus satu pesan **hanya dari perangkat ini** ("delete for me").
+///
+/// Tidak ada frame yang dikirim ke peer, jadi riwayat di perangkat lain tetap
+/// utuh. File lampiran yang sudah diterima juga tidak dihapus dari disk.
+#[tauri::command]
+#[allow(non_snake_case)]
+fn delete_message(
+    state: State<AppState>,
+    threadId: String,
+    messageId: String,
+) -> Result<bool, String> {
+    let st = state.inner().clone();
+    st.store.delete_message(&threadId, &messageId).map_err(e2s)
+}
+
+#[tauri::command]
+#[allow(non_snake_case)] // argumen camelCase biar cocok dengan invoke() di JS
+fn delete_message_all(
+    state: State<AppState>,
+    threadId: String,
+    messageId: String,
+) -> Result<(), String> {
+    let st = state.inner().clone();
+    let t = st
+        .store
+        .thread(&threadId)
+        .map_err(e2s)?
+        .ok_or_else(|| "thread tidak dikenal".to_string())?;
+    // Hanya pengirim pesan yang boleh menghapus untuk semua orang.
+    let mine = st
+        .store
+        .messages(&threadId, 1000)
+        .map_err(e2s)?
+        .into_iter()
+        .find(|m| m.id == messageId)
+        .map(|m| m.mine)
+        .ok_or_else(|| "pesan tidak ditemukan".to_string())?;
+    if !mine {
+        return Err("hanya pesanmu sendiri yang bisa dihapus untuk semua".into());
+    }
+    let members = if t.kind == "group" {
+        Some(t.members.clone())
+    } else {
+        None
+    };
+    st.node
+        .send_delete_message(&t.id, &messageId, members)
+        .map_err(e2s)?;
+    st.store.delete_message(&threadId, &messageId).map_err(e2s)?;
+    Ok(())
+}
+
 #[tauri::command]
 #[allow(non_snake_case)] // argumen camelCase biar cocok dengan invoke() di JS
 fn update_group(
@@ -593,6 +647,7 @@ fn update_group(
     threadId: String,
     name: String,
     members: Vec<String>,
+    avatar: Option<String>,
 ) -> Result<Thread, String> {
     let st = state.inner().clone();
     let mut t = st
@@ -624,6 +679,10 @@ fn update_group(
     if t.creator.is_empty() {
         t.creator = me;
     }
+    // Avatar opsional: `None` = tidak diubah, `Some("")` = hapus foto.
+    if let Some(a) = avatar {
+        t.avatar = a;
+    }
     st.store.ensure_thread(&t).map_err(e2s)?;
 
     // Anggota lama ikut dikabari supaya yang dikeluarkan menghapus thread-nya,
@@ -632,9 +691,14 @@ fn update_group(
     targets.extend(all);
     targets.sort();
     targets.dedup();
-    let _ = st
-        .node
-        .send_group_update(&targets, &t.id, &t.name, &t.members, &t.creator);
+    let _ = st.node.send_group_update(
+        &targets,
+        &t.id,
+        &t.name,
+        &t.members,
+        &t.creator,
+        &t.avatar,
+    );
     Ok(t)
 }
 
@@ -1109,6 +1173,10 @@ fn read_image(path: String) -> Result<String, String> {
 #[tauri::command]
 fn open_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
+    // Link di dalam chat membuka browser default, bukan file manager.
+    if path.starts_with("http://") || path.starts_with("https://") {
+        return app.opener().open_url(path, None::<&str>).map_err(|e| e.to_string());
+    }
     app.opener()
         .open_path(path, None::<&str>)
         .map_err(|e| e.to_string())
@@ -1225,6 +1293,7 @@ fn ensure_thread_named(
         },
         members,
         creator: creator.to_string(),
+        avatar: String::new(),
         last_ts: 0,
         unread: 0,
         manual_unread: false,
@@ -1370,6 +1439,20 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
                 );
             }
         }
+        Event::MessageDeleted {
+            message_id,
+            thread_id,
+            from,
+        } => {
+            if is_blocked(&st.store, &from) {
+                return;
+            }
+            let _ = st.store.delete_message(&thread_id, &message_id);
+            let _ = app.emit(
+                "lc://msg-deleted",
+                serde_json::json!({ "threadId": thread_id, "messageId": message_id, "by": from }),
+            );
+        }
         Event::Typing { from, to, on } => {
             if is_blocked(&st.store, &from) {
                 return;
@@ -1418,6 +1501,7 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             name,
             members,
             creator,
+            avatar,
         } => {
             let existing = st.store.thread(&room_id).ok().flatten();
             let i_am_member = members.iter().any(|m| m == st.node.id());
@@ -1434,6 +1518,7 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
                     name: name.clone(),
                     members: members.clone(),
                     creator: creator.clone(),
+                    avatar: avatar.clone(),
                     last_ts: dekat_core::proto::now_ms(),
                     unread: 0,
                     manual_unread: false,
@@ -1450,6 +1535,10 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             }
             if !name.trim().is_empty() {
                 t.name = name;
+            }
+            // Avatar hanya diganti kalau frame membawa foto baru.
+            if !avatar.is_empty() {
+                t.avatar = avatar;
             }
             t.members = members.clone();
             if !i_am_member {
@@ -2382,8 +2471,8 @@ fn main() {
                     ),
                 ),
             };
-            // Mode multi-instance memakai DEKAT_DISCOVERY=0 + DEKAT_SEED ke
-            // instance utama. spawn_discovery tidak jalan saat discovery=false, jadi
+            // Instance tes memakai DEKAT_DISCOVERY=0 + DEKAT_SEED ke instance
+            // utama. spawn_discovery tidak jalan saat discovery=false, jadi
             // dial seed secara eksplisit (dengan reconnect kalau putus).
             if !discovery {
                 for seed in seeds {
@@ -2482,6 +2571,8 @@ fn main() {
             mark_read,
             set_unread,
             clear_chat,
+            delete_message,
+            delete_message_all,
             toggle_reaction,
             update_group,
             delete_group,

@@ -14,6 +14,31 @@ Panduan pengguna ada di [README.md](README.md).
 
 ## Changelog
 
+### v0.4.0 (belum dirilis)
+
+- **Hapus untuk semua** — pengirim bisa menghapus pesan di semua perangkat (frame `DeleteMessage`).
+  "Hapus untuk saya" tetap ada.
+- **Avatar grup** — foto grup bisa diatur di Edit grup dan langsung tampil di peer lain.
+- **Chat Indonesia/Inggris** — pilihan bahasa di Pengaturan → Umum; README kini bahasa Inggris.
+- **Home screen** — app terbuka di Home (logo, deskripsi, tombol update), `Esc` kembali ke Home.
+- **Window lebih kecil saat dibuka** — 820×560 (min 640×420).
+- **Sidebar bisa digeser** — tarik tepi kanan sidebar atau atur di Pengaturan → Tampilan.
+- **Pengaturan bertab** — Profil, Umum, Tampilan, Tentang; dialog lebih lebar.
+- **Bubble iMessage** — tangkai membulat lembut di pojok bawah pesan terakhir, kiri dan kanan.
+- **Animasi** — pesan masuk, reaction, dan tanda dibaca.
+- **Lightbox gambar** — zoom (wheel/tombol/double-click) dan geser (drag).
+- **Link clickable** — URL di chat bergaris bawah, membuka browser default, dengan favicon kecil.
+- **Zoom gambar ikut zoom chat** — ukuran memakai `em`, bukan px*scale.
+
+Perbaikan bug:
+- "sedang mengetik" tidak berkedip lagi dan kini juga tampil di sidebar.
+- Pemisah tanggal tampil di atas bubble, hanya tanggal + jam, ukuran ikut zoom.
+- Status "Dibaca" hanya pada pesan terakhir, bukan menempel di pesan pertama.
+- Transfer file tidak lagi menghasilkan file rusak (chunk dikirim dengan backpressure
+  dan file di-`sync_all` sebelum verifikasi SHA-256).
+- Picker emoji menempel tepat di atas tombol emoji.
+- Aksen gelap di tema gelap tidak lagi membuat ikon menyatu dengan latar.
+
 ### v0.3.9
 
 - **Balas pesan** — klik kanan bubble lalu pilih **Balas**; kutipan pesan ikut tampil.

@@ -133,6 +133,54 @@ async fn blokir_senyap_tetap_ack_tapi_tidak_emit_text() {
 }
 
 #[tokio::test]
+async fn hapus_pesan_untuk_semua_sampai_ke_peer() {
+    let (a, b) = pair().await;
+    let mut ev_a = a.subscribe();
+
+    // B mengirim pesan, lalu menghapusnya untuk semua.
+    let msg_id = b.send_text(a.id(), "hapus aku").unwrap();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::Text { mine: false, .. }) = ev_a.recv().await {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("A harus menerima pesan dulu");
+
+    b.send_delete_message(a.id(), &msg_id, None).unwrap();
+    let got = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::MessageDeleted { message_id, .. }) = ev_a.recv().await {
+                return message_id;
+            }
+        }
+    })
+    .await
+    .expect("A tidak menerima permintaan hapus");
+    assert_eq!(got, msg_id);
+}
+
+#[tokio::test]
+async fn avatar_grup_ikut_terkirim() {
+    let (a, b) = pair().await;
+    let room = dekat_core::room_id(&[a.id().to_string(), b.id().to_string()]);
+    let mut ev_b = b.subscribe();
+    a.send_group_update(&[b.id().to_string()], &room, "Grup Foto", &[a.id().to_string(), b.id().to_string()], a.id(), "data:image/png;base64,AAA");
+    let got = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::GroupUpdated { avatar, .. }) = ev_b.recv().await {
+                return avatar;
+            }
+        }
+    })
+    .await
+    .expect("B tidak menerima update grup");
+    assert_eq!(got, "data:image/png;base64,AAA");
+}
+
+#[tokio::test]
 async fn pesan_grup_sampai_ke_anggota() {
     let (a, b) = pair().await;
     let members = vec![a.id().to_string(), b.id().to_string()];

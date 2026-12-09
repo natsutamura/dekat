@@ -166,6 +166,16 @@ pub enum Frame {
         members: Option<Vec<String>>,
         ts: u64,
     },
+    /// Hapus satu pesan untuk semua orang (pengirim meminta penerima ikut
+    /// menghapus). `to` sama seperti Text.
+    DeleteMessage {
+        message_id: String,
+        from: String,
+        to: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        members: Option<Vec<String>>,
+        ts: u64,
+    },
     /// Perubahan keanggotaan/nama grup oleh admin.
     GroupUpdate {
         room_id: String,
@@ -174,6 +184,9 @@ pub enum Frame {
         members: Vec<String>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         creator: String,
+        /// Foto grup (PNG/JPEG base64). Kosong = tidak diubah.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        avatar: String,
         ts: u64,
     },
     /// Admin menghapus grup; penerima menghapus thread lokalnya.

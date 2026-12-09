@@ -109,6 +109,12 @@ pub enum Event {
         emoji: String,
         add: bool,
     },
+    /// Pesan dihapus untuk semua orang (dari pengirimnya).
+    MessageDeleted {
+        message_id: String,
+        thread_id: String,
+        from: String,
+    },
     /// Admin mengubah nama/anggota grup.
     GroupUpdated {
         room_id: String,
@@ -116,6 +122,7 @@ pub enum Event {
         name: String,
         members: Vec<String>,
         creator: String,
+        avatar: String,
     },
     /// Admin menghapus grup.
     GroupDeleted {
@@ -568,6 +575,32 @@ impl Node {
         }
     }
 
+    /// Kirim permintaan hapus satu pesan ke semua penerima (hapus untuk semua).
+    /// `to` adalah thread id (peer id untuk DM, `#room` untuk grup).
+    pub fn send_delete_message(
+        &self,
+        to: &str,
+        message_id: &str,
+        members: Option<Vec<String>>,
+    ) -> Result<()> {
+        let frame = Frame::DeleteMessage {
+            message_id: message_id.to_string(),
+            from: self.0.id.clone(),
+            to: to.to_string(),
+            members: members.clone(),
+            ts: now_ms(),
+        };
+        match members {
+            Some(m) => {
+                if self.send_frame_targets(&m, frame) == 0 {
+                    bail!("tidak ada anggota grup yang online");
+                }
+                Ok(())
+            }
+            None => self.send_to(to, frame),
+        }
+    }
+
     /// Kirim reaksi langsung ke satu peer tertentu (dipakai untuk sinkronisasi
     /// setelah peer yang tadinya offline kembali online).
     pub fn send_reaction_to(
@@ -603,6 +636,7 @@ impl Node {
         name: &str,
         members: &[String],
         creator: &str,
+        avatar: &str,
     ) -> usize {
         let frame = Frame::GroupUpdate {
             room_id: room_id.to_string(),
@@ -610,6 +644,7 @@ impl Node {
             name: name.to_string(),
             members: members.to_vec(),
             creator: creator.to_string(),
+            avatar: avatar.to_string(),
             ts: now_ms(),
         };
         self.send_frame_targets(targets, frame)
@@ -806,9 +841,14 @@ impl Node {
         let path_owned = path.to_path_buf();
         let meta_for_task = meta.clone();
         let tx_for_task = tx.clone();
+        // `blocking_send` (bukan `try_send`): kanal writer koneksi hanya muat
+        // beberapa frame, jadi potongan file yang dikirim lebih cepat dari
+        // jaringan akan ditolak `try_send` dan transfer putus di tengah —
+        // penerima lalu hanya punya file separuh/rusak. Di sini kita menunggu
+        // sampai writer siap, sehingga setiap potongan benar-benar terkirim.
         let result = tokio::task::spawn_blocking(move || {
             transfers.stream_file_from(&msg_id_clone, &path_owned, &meta_for_task, resume_from, |f| {
-                tx_for_task.try_send(f).is_ok()
+                tx_for_task.blocking_send(f).is_ok()
             })
         })
         .await
@@ -1443,6 +1483,7 @@ impl Node {
             Frame::Profile { id, .. } if id.as_str() != conn_peer => return Ok(()),
             Frame::Text { from, .. } if from.as_str() != conn_peer => return Ok(()),
             Frame::Reaction { from, .. } if from.as_str() != conn_peer => return Ok(()),
+            Frame::DeleteMessage { from, .. } if from.as_str() != conn_peer => return Ok(()),
             Frame::Typing { from, .. } if from.as_str() != conn_peer => return Ok(()),
             Frame::Read { from, .. } if from.as_str() != conn_peer => return Ok(()),
             Frame::Presence { id, .. } if id.as_str() != conn_peer => return Ok(()),
@@ -1582,12 +1623,36 @@ impl Node {
                     add,
                 });
             }
+            Frame::DeleteMessage {
+                message_id,
+                from,
+                to,
+                members,
+                ts: _,
+            } => {
+                let for_me = to == self.0.id
+                    || (is_room(&to)
+                        && members
+                            .as_ref()
+                            .map(|m| m.iter().any(|x| x == &self.0.id))
+                            .unwrap_or(false));
+                if !for_me || self.is_blocked(&from) {
+                    return Ok(());
+                }
+                let thread_id = if is_room(&to) { to } else { from.clone() };
+                self.emit(Event::MessageDeleted {
+                    message_id,
+                    thread_id,
+                    from,
+                });
+            }
             Frame::GroupUpdate {
                 room_id,
                 from,
                 name,
                 members,
                 creator,
+                avatar,
                 ..
             } => self.emit(Event::GroupUpdated {
                 room_id,
@@ -1595,6 +1660,7 @@ impl Node {
                 name,
                 members,
                 creator,
+                avatar,
             }),
             Frame::GroupDelete { room_id, from, .. } => {
                 self.emit(Event::GroupDeleted { room_id, from })

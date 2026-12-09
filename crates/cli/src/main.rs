@@ -172,6 +172,9 @@ fn print_event(e: Event) {
             &room_id[..6.min(room_id.len())]
         ),
         Event::Reaction { .. } => {}
+        Event::MessageDeleted { message_id, .. } => {
+            println!("  ~ pesan {} dihapus untuk semua", &message_id[..8.min(message_id.len())])
+        }
         Event::Warn(w) => println!("! {w}"),
     }
 }

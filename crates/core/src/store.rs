@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS threads (
     name          TEXT NOT NULL,
     members       TEXT NOT NULL DEFAULT '[]',
     creator       TEXT NOT NULL DEFAULT '',
+    avatar        TEXT NOT NULL DEFAULT '',
     last_ts       INTEGER NOT NULL DEFAULT 0,
     unread        INTEGER NOT NULL DEFAULT 0,
     manual_unread INTEGER NOT NULL DEFAULT 0,
@@ -116,10 +117,30 @@ pub struct Thread {
     /// node id pembuat grup (admin). Kosong untuk DM / grup versi lama.
     #[serde(default)]
     pub creator: String,
+    /// Foto grup (data URL). Kosong untuk DM / grup tanpa foto.
+    #[serde(default)]
+    pub avatar: String,
     pub last_ts: u64,
     pub unread: i64,
     pub manual_unread: bool,
     pub preview: String,
+}
+
+impl Default for Thread {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            kind: "dm".into(),
+            name: String::new(),
+            members: Vec::new(),
+            creator: String::new(),
+            avatar: String::new(),
+            last_ts: 0,
+            unread: 0,
+            manual_unread: false,
+            preview: String::new(),
+        }
+    }
 }
 
 pub struct Store {
@@ -145,6 +166,8 @@ impl Store {
         );
         // DB lama (<= 0.3.3) belum punya kolom creator untuk grup.
         let _ = db.execute("ALTER TABLE threads ADD COLUMN creator TEXT NOT NULL DEFAULT ''", []);
+        // Foto grup (v0.4.0).
+        let _ = db.execute("ALTER TABLE threads ADD COLUMN avatar TEXT NOT NULL DEFAULT ''", []);
         Ok(Self { db: Mutex::new(db) })
     }
 
@@ -204,13 +227,14 @@ impl Store {
         let db = self.db.lock().unwrap();
         let members = serde_json::to_string(&t.members)?;
         db.execute(
-            "INSERT INTO threads (id,kind,name,members,creator,last_ts,unread,manual_unread,preview)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+            "INSERT INTO threads (id,kind,name,members,creator,last_ts,unread,manual_unread,preview,avatar)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
              ON CONFLICT(id) DO UPDATE SET
                name=excluded.name,
                kind=excluded.kind,
                members=excluded.members,
                creator=excluded.creator,
+               avatar=CASE WHEN excluded.avatar='' THEN threads.avatar ELSE excluded.avatar END,
                unread=MAX(threads.unread, excluded.unread)",
             params![
                 t.id,
@@ -221,7 +245,8 @@ impl Store {
                 t.last_ts as i64,
                 t.unread,
                 t.manual_unread as i64,
-                t.preview
+                t.preview,
+                t.avatar
             ],
         )?;
         Ok(())
@@ -230,7 +255,7 @@ impl Store {
     pub fn threads(&self) -> Result<Vec<Thread>> {
         let db = self.db.lock().unwrap();
         let mut st = db.prepare(
-            "SELECT id,kind,name,members,last_ts,unread,manual_unread,preview,creator
+            "SELECT id,kind,name,members,last_ts,unread,manual_unread,preview,creator,avatar
              FROM threads ORDER BY last_ts DESC",
         )?;
         let rows = st.query_map([], |r| {
@@ -245,6 +270,7 @@ impl Store {
                 manual_unread: r.get::<_, i64>(6)? != 0,
                 preview: r.get(7)?,
                 creator: r.get(8)?,
+                avatar: r.get(9)?,
             })
         })?;
         let mut out = Vec::new();
@@ -436,6 +462,56 @@ impl Store {
         }
     }
 
+    /// Hapus satu pesan **hanya dari perangkat ini** ("delete for me").
+    ///
+    /// Tidak ada frame yang dikirim ke peer, jadi riwayat di perangkat lain
+    /// tetap utuh. File lampiran yang sudah diterima juga tidak dihapus dari
+    /// disk — sama seperti `clear_thread` default.
+    ///
+    /// Mengembalikan `true` kalau ada baris yang terhapus.
+    pub fn delete_message(&self, thread_id: &str, message_id: &str) -> Result<bool> {
+        let db = self.db.lock().unwrap();
+        let n = db.execute(
+            "DELETE FROM messages WHERE id=?1 AND thread_id=?2",
+            params![message_id, thread_id],
+        )?;
+        if n == 0 {
+            return Ok(false);
+        }
+        db.execute("DELETE FROM attachments WHERE msg_id=?1", params![message_id])?;
+        db.execute("DELETE FROM reactions WHERE msg_id=?1", params![message_id])?;
+
+        // Preview/last_ts thread harus mengikuti pesan terakhir yang tersisa.
+        let latest: Option<(i64, String, Option<String>)> = db
+            .query_row(
+                "SELECT m.ts, m.body, a.file_name
+                 FROM messages m LEFT JOIN attachments a ON a.msg_id = m.id
+                 WHERE m.thread_id=?1 ORDER BY m.ts DESC LIMIT 1",
+                params![thread_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        match latest {
+            Some((ts, body, file_name)) => {
+                let preview = match file_name {
+                    Some(name) => format!("📎 {name}"),
+                    None => preview_of(&body),
+                };
+                db.execute(
+                    "UPDATE threads SET last_ts=?2, preview=?3 WHERE id=?1",
+                    params![thread_id, ts, preview],
+                )?;
+            }
+            None => {
+                db.execute(
+                    "UPDATE threads SET last_ts=0, preview='', unread=0 WHERE id=?1",
+                    params![thread_id],
+                )?;
+            }
+        }
+        Ok(true)
+    }
+
     /// Tambah counter unread (pesan masuk saat thread tidak dibuka).
     pub fn bump_unread(&self, thread_id: &str) -> Result<()> {
         let db = self.db.lock().unwrap();
@@ -619,6 +695,7 @@ mod tests {
             name: "peer".into(),
             members: vec!["p1".into()],
             creator: String::new(),
+            avatar: String::new(),
             last_ts: 0,
             unread: 0,
             manual_unread: false,
@@ -636,6 +713,49 @@ mod tests {
     }
 
     #[test]
+    fn delete_message_hanya_lokal_dan_preview_diperbarui() {
+        let s = Store::open_in_memory().unwrap();
+        s.ensure_thread(&Thread {
+            id: "pd".into(),
+            kind: "dm".into(),
+            name: "peer".into(),
+            members: vec!["pd".into()],
+            creator: String::new(),
+            avatar: String::new(),
+            last_ts: 0,
+            unread: 0,
+            manual_unread: false,
+            preview: String::new(),
+        })
+        .unwrap();
+        s.save_message(&msg("d1", "pd", 10, true, "satu")).unwrap();
+        s.save_message(&msg("d2", "pd", 20, false, "dua")).unwrap();
+        s.save_message(&msg("d3", "pd", 30, true, "tiga")).unwrap();
+
+        // Hapus pesan terakhir: preview kembali ke pesan sebelumnya.
+        assert!(s.delete_message("pd", "d3").unwrap());
+        let t = s.thread("pd").unwrap().unwrap();
+        assert_eq!(t.last_ts, 20);
+        assert_eq!(t.preview, "dua");
+        assert!(!s.messages("pd", 10).unwrap().iter().any(|m| m.id == "d3"));
+
+        // Hapus pesan tengah, lalu pastikan thread lain tidak bisa menghapusnya.
+        assert!(s.delete_message("pd", "d2").unwrap());
+        assert_eq!(s.thread("pd").unwrap().unwrap().preview, "satu");
+        assert!(!s.delete_message("thread-lain", "d1").unwrap());
+        assert!(s.messages("pd", 10).unwrap().iter().any(|m| m.id == "d1"));
+
+        assert!(s.delete_message("pd", "d1").unwrap());
+        let t = s.thread("pd").unwrap().unwrap();
+        assert_eq!(t.last_ts, 0);
+        assert_eq!(t.preview, "");
+        assert!(s.messages("pd", 10).unwrap().is_empty());
+
+        // Pesan yang tidak ada juga mengembalikan false.
+        assert!(!s.delete_message("pd", "nope").unwrap());
+    }
+
+    #[test]
     fn reaction_dan_reply_tersimpan() {
         let s = Store::open_in_memory().unwrap();
         s.ensure_thread(&Thread {
@@ -644,6 +764,7 @@ mod tests {
             name: "peer".into(),
             members: vec!["pr".into()],
             creator: String::new(),
+            avatar: String::new(),
             last_ts: 0,
             unread: 0,
             manual_unread: false,
@@ -673,6 +794,17 @@ mod tests {
             Some(false)
         );
         assert!(s.messages("pr", 10).unwrap()[0].reactions.is_empty());
+
+        // Reaksi ikut hilang saat pesan dihapus.
+        s.set_reaction("pr", "rm1", "peer", "Budi", "❤️", true)
+            .unwrap();
+        assert!(s.delete_message("pr", "rm1").unwrap());
+        let n: i64 = {
+            let db = s.db.lock().unwrap();
+            db.query_row("SELECT COUNT(*) FROM reactions", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(n, 0);
     }
 
     #[test]
@@ -684,6 +816,7 @@ mod tests {
             name: "tim".into(),
             members: vec![],
             creator: String::new(),
+            avatar: String::new(),
             last_ts: 0,
             unread: 0,
             manual_unread: false,
@@ -710,6 +843,7 @@ mod tests {
             name: "peer".into(),
             members: vec!["p2".into()],
             creator: String::new(),
+            avatar: String::new(),
             last_ts: 0,
             unread: 0,
             manual_unread: false,
@@ -750,7 +884,8 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         s.ensure_thread(&Thread {
             id: "p3".into(), kind: "dm".into(), name: "peer".into(), members: vec!["p3".into()],
-            creator: String::new(), last_ts: 0, unread: 0, manual_unread: false, preview: String::new(),
+            creator: String::new(),
+            avatar: String::new(), last_ts: 0, unread: 0, manual_unread: false, preview: String::new(),
         }).unwrap();
         s.save_message(&msg("r1", "p3", 100, true, "satu")).unwrap();
         s.save_message(&msg("r2", "p3", 200, true, "dua")).unwrap();
@@ -777,7 +912,8 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         s.ensure_thread(&Thread {
             id: "pc".into(), kind: "dm".into(), name: "peer".into(), members: vec!["pc".into()],
-            creator: String::new(), last_ts: 0, unread: 0, manual_unread: false, preview: String::new(),
+            creator: String::new(),
+            avatar: String::new(), last_ts: 0, unread: 0, manual_unread: false, preview: String::new(),
         }).unwrap();
 
         // dua file nyata di disk
