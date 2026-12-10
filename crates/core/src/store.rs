@@ -85,6 +85,10 @@ pub struct StoredMessage {
     /// Reaksi emoji yang tersimpan untuk pesan ini.
     #[serde(default)]
     pub reactions: Vec<Reaction>,
+    /// Masih menunggu peer online (frame-nya ada di outbox). Tidak disimpan di
+    /// DB — diisi saat pesan dibaca, dari outbox node.
+    #[serde(default)]
+    pub queued: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -323,6 +327,7 @@ impl Store {
                 attachment,
                 reply_to,
                 reactions: Vec::new(),
+                queued: false,
             })
         })?;
         let mut out = Vec::new();
@@ -683,6 +688,7 @@ mod tests {
             attachment: None,
             reply_to: None,
             reactions: Vec::new(),
+            queued: false,
         }
     }
 

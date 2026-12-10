@@ -4,7 +4,7 @@
 //! Tidak butuh jaringan luar — semua lewat loopback.
 
 use base64::Engine as _;
-use dekat_core::{Config, Event, Node};
+use dekat_core::{Config, Event, Node, Store, StoredMessage, Thread};
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
@@ -80,6 +80,52 @@ async fn dm_terkirim_dan_di_ack() {
     .await
     .expect("A tidak menerima ack");
     assert_eq!(acked, msg_id);
+}
+
+#[tokio::test]
+async fn dm_ke_peer_offline_masuk_antrean_lalu_tersampaikan() {
+    // A dan B sama-sama jalan tapi BELUM tersambung: DM A → B harus dititipkan.
+    let a = Node::start(cfg("qa")).await.unwrap();
+    let b = Node::start(cfg("qb")).await.unwrap();
+    let mut ev_b = b.subscribe();
+    let mut ev_a = a.subscribe();
+
+    let (msg_id, queued) = a.send_text_reply_queued(b.id(), "hai saat offline", None).unwrap();
+    assert!(queued, "pesan harus masuk antrean, bukan gagal");
+    assert!(a.outbox_len(b.id()) > 0, "outbox harus berisi pesan tertunda");
+
+    // Outbox persisten: file harus ada di data dir A.
+    assert!(a.data_dir().join("outbox.json").exists());
+
+    // B muncul → antrean A terkirim otomatis, lalu ACK balik ke A.
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), b.port());
+    let a2 = a.clone();
+    tokio::spawn(async move {
+        let _ = a2.connect_peer(addr).await;
+    });
+
+    let diterima = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::Text { body, mine: false, .. }) = ev_b.recv().await {
+                return body;
+            }
+        }
+    })
+    .await
+    .expect("B tidak menerima pesan tertunda");
+    assert_eq!(diterima, "hai saat offline");
+
+    let acked = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::Ack { id, .. }) = ev_a.recv().await {
+                return id;
+            }
+        }
+    })
+    .await
+    .expect("A tidak menerima ack untuk pesan tertunda");
+    assert_eq!(acked, msg_id);
+    assert_eq!(a.outbox_len(b.id()), 0, "outbox harus kosong setelah flush");
 }
 
 #[tokio::test]
@@ -921,4 +967,78 @@ async fn send_group_tanpa_nama_tetap_jalan() {
     .await
     .expect("pesan tidak sampai");
     assert!(room_name.is_empty(), "tanpa nama, field harus kosong");
+}
+
+/// Bug: pesan antre (peer offline) berubah "terkirim" setelah thread ditutup
+/// lalu dibuka lagi, karena status antre hanya ada di memori UI dan tidak
+/// diambil dari outbox saat pesan dibaca ulang dari DB.
+#[tokio::test]
+async fn pesan_antre_tetap_menunggu_setelah_thread_dibuka_ulang() {
+    let a = Node::start(cfg("qo")).await.unwrap();
+    let b = Node::start(cfg("qo-b")).await.unwrap();
+    let store = Store::open_in_memory().unwrap();
+    store
+        .ensure_thread(&Thread {
+            id: b.id().to_string(),
+            kind: "dm".into(),
+            name: b.name().to_string(),
+            members: vec![a.id().to_string(), b.id().to_string()],
+            creator: String::new(),
+            avatar: String::new(),
+            last_ts: 0,
+            unread: 0,
+            manual_unread: false,
+            preview: String::new(),
+        })
+        .unwrap();
+
+    let (msg_id, queued) = a.send_text_reply_queued(b.id(), "hai saat offline", None).unwrap();
+    assert!(queued, "pesan harus masuk antrean, bukan gagal");
+    store
+        .save_message(&StoredMessage {
+            id: msg_id.clone(),
+            thread_id: b.id().to_string(),
+            from_id: a.id().to_string(),
+            from_name: a.name().to_string(),
+            body: "hai saat offline".into(),
+            ts: 1,
+            mine: true,
+            delivered: false,
+            read: false,
+            attachment: None,
+            reply_to: None,
+            reactions: Vec::new(),
+            queued: false,
+        })
+        .unwrap();
+
+    // Thread ditutup lalu dibuka lagi: pesan dibaca ulang dari DB, di mana
+    // status antre tidak tersimpan — harus ditandai dari outbox.
+    let mut msgs = store.messages(b.id(), 50).unwrap();
+    assert!(!msgs[0].queued, "DB tidak menyimpan status antre");
+    a.mark_queued(&mut msgs);
+    assert!(msgs[0].queued, "pesan yang masih di outbox harus tetap menunggu");
+
+    // B muncul → antrean terkirim → status antre harus hilang.
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), b.port());
+    let a2 = a.clone();
+    tokio::spawn(async move {
+        let _ = a2.connect_peer(addr).await;
+    });
+    let mut ev_a = a.subscribe();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::Ack { id, .. }) = ev_a.recv().await {
+                if id == msg_id {
+                    return;
+                }
+            }
+        }
+    })
+    .await
+    .expect("A tidak menerima ack untuk pesan tertunda");
+
+    let mut msgs = store.messages(b.id(), 50).unwrap();
+    a.mark_queued(&mut msgs);
+    assert!(!msgs[0].queued, "setelah terkirim status antre harus hilang");
 }

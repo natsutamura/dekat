@@ -36,6 +36,9 @@
 
   let bar, btnMute, btnEnd, timerEl, nameEl, stateEl, iconEl;
   let nameOf = (id) => String(id || "?").slice(0, 6);
+  // Foto peer (data URL) untuk layar panggilan masuk; diisi app.js karena
+  // cache-nya di sana.
+  let photoOf = () => null;
 
   /** Escape untuk innerHTML. Lokal, supaya call.js tidak bergantung pada app.js. */
   const esc = (v) =>
@@ -46,6 +49,17 @@
       .replace(/"/g, "&quot;");
 
   /* ---------- elemen ---------- */
+
+  /* Satu glyph gagang telepon (garis tipis, sudut membulat) dipakai untuk
+   * "Terima" apa adanya dan untuk "Tolak"/"Akhiri" setelah diputar 135°.
+   * viewBox diberi ruang lebih supaya glyph tidak terpotong saat diputar. */
+  const HANDSET =
+    '<svg viewBox="-3 -3 30 30" fill="none" stroke="currentColor" stroke-width="1.9" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 ' +
+    "0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 " +
+    "0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 " +
+    '0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>';
+
   function buildBar() {
     if (bar) return;
     bar = document.createElement("div");
@@ -70,9 +84,7 @@
         </svg>
       </button>
       <button class="call-btn end" id="call-end" title="Akhiri panggilan">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-          <path d="M2 14c4-4 16-4 20 0l-2 3c-3-2-5-2-8-2s-5 0-8 2z"/>
-        </svg>
+        ${HANDSET}
       </button>`;
     document.querySelector(".panel").appendChild(bar);
     btnMute = document.getElementById("call-mute");
@@ -375,6 +387,10 @@
     if (typeof fn === "function") nameOf = fn;
   }
 
+  function setPhotoResolver(fn) {
+    if (typeof fn === "function") photoOf = fn;
+  }
+
   /** Mulai panggilan. `peerIds` boleh satu (DM) atau banyak (grup). */
   async function startCall(peerIds, title) {
     if (S.state !== "idle") return;
@@ -430,6 +446,10 @@
     S.state = "active";
     show(S.members.length > 2 ? `${S.members.length} peserta` : inc.fromName);
     setState("menyambung…", "connecting");
+    // Layar panggilan masuk ditutup begitu dijawab; status berikutnya (termasuk
+    // kalau mikrofon ditolak) tampil di call bar, jadi app tidak tertutup terus.
+    S.incoming = null;
+    closeIncomingPopup();
 
     try {
       S.local = await getMic(S.deviceId);
@@ -460,8 +480,6 @@
       reason: "",
     });
 
-    S.incoming = null;
-    closeIncomingPopup();
     // Setelah mic siap, tampilkan peserta (termasuk diri sendiri) dan mulai
     // memantau level suara.
     {
@@ -594,33 +612,85 @@
   }
 
   /* ---------- panggilan masuk ---------- */
+
+  /**
+   * Isi avatar besar layar panggilan: foto peer kalau ada, selain itu inisial
+   * dengan warna turunan dari namanya. Foto dimuat di belakang supaya inisial
+   * tetap terlihat kalau gambarnya gagal.
+   */
+  function fillCallAvatar(el, id, label) {
+    const text = String(label || "").trim() || "?";
+    const initial = text.charAt(0).toUpperCase();
+    let hue = 0;
+    for (const ch of text) hue = (hue * 31 + ch.codePointAt(0)) % 360;
+    el.style.background = `linear-gradient(160deg,hsl(${hue} 72% 62%),hsl(${(hue + 34) % 360} 64% 46%))`;
+    el.classList.remove("has-photo");
+    el.textContent = initial;
+
+    let src = null;
+    try {
+      src = id ? photoOf(id) : null;
+    } catch (_) {
+      src = null;
+    }
+    if (!src) return;
+    const img = new Image();
+    img.alt = "";
+    img.addEventListener("load", () => {
+      if (!el.isConnected) return;
+      el.classList.add("has-photo");
+      el.textContent = "";
+      el.appendChild(img);
+    });
+    img.src = src;
+  }
+
+  /** Layar panggilan masuk penuh: avatar, nama, tombol Tolak & Terima. */
   function showIncomingPopup(inc) {
     S.incoming = inc;
     closeIncomingPopup();
     const group = (inc.members || []).length > 2;
-    const pop = document.createElement("div");
-    pop.className = "call-pop";
-    pop.id = "call-pop";
-    pop.innerHTML = `
-      <div class="call-pop-av">${(inc.fromName || "?").charAt(0).toUpperCase()}</div>
-      <div class="call-pop-meta">
-        <div class="call-pop-name">${inc.fromName}</div>
-        <div class="call-pop-sub">${
-          group ? `panggilan grup · ${inc.members.length} peserta` : "panggilan suara masuk"
-        }</div>
-      </div>
-      <button class="call-btn end" id="cp-reject" title="Tolak">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2 14c4-4 16-4 20 0l-2 3c-3-2-5-2-8-2s-5 0-8 2z"/></svg>
-      </button>
-      <button class="call-btn ok" id="cp-accept" title="Terima">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2 14c4-4 16-4 20 0l-2 3c-3-2-5-2-8-2s-5 0-8 2z"/></svg>
-      </button>`;
-    document.querySelector(".panel").appendChild(pop);
+    const name = (inc.fromName || "").trim() || "Seseorang";
+    const sub = group
+      ? `panggilan grup · ${inc.members.length} peserta`
+      : "panggilan suara masuk";
+
+    const screen = document.createElement("div");
+    screen.className = "call-screen";
+    screen.id = "call-pop";
+    screen.tabIndex = -1;
+    screen.setAttribute("role", "dialog");
+    screen.setAttribute("aria-modal", "true");
+    screen.setAttribute("aria-label", group ? "Panggilan grup masuk" : "Panggilan suara masuk");
+    screen.innerHTML = `
+      <div class="call-screen-av" id="call-screen-av"></div>
+      <div class="call-screen-name">${esc(name)}</div>
+      <div class="call-screen-sub">${esc(sub)}</div>
+      <div class="call-screen-actions">
+        <button class="call-screen-btn end" id="cp-reject" title="Tolak" aria-label="Tolak panggilan">
+          <span class="disc">${HANDSET}</span><span class="lbl">Tolak</span>
+        </button>
+        <button class="call-screen-btn ok" id="cp-accept" title="Terima" aria-label="Terima panggilan">
+          <span class="disc">${HANDSET}</span><span class="lbl">Terima</span>
+        </button>
+      </div>`;
+    document.body.appendChild(screen);
+    fillCallAvatar(document.getElementById("call-screen-av"), inc.from, name);
     document.getElementById("cp-accept").onclick = acceptCall;
     document.getElementById("cp-reject").onclick = () => rejectCall("ditolak");
+    // Fokus ke panelnya (bukan ke salah satu tombol) supaya tombol tidak
+    // terpicu tanpa sengaja oleh Enter yang ditujukan ke kolom chat.
+    screen.focus({ preventScroll: true });
+    // Penelepon yang membatalkan saat masih dering tidak mengirim event apa pun
+    // ke sini, jadi layar ditutup sendiri kalau tidak dijawab.
+    S.ringTimer = setTimeout(() => closeIncomingPopup(), 45000);
   }
 
   function closeIncomingPopup() {
+    if (S.ringTimer) {
+      clearTimeout(S.ringTimer);
+      S.ringTimer = null;
+    }
     const p = document.getElementById("call-pop");
     if (p) p.remove();
   }
@@ -656,6 +726,11 @@
 
     await listen("lc://call-rejected", (ev) => {
       const p = ev.payload;
+      // Masih dering dan belum dijawab: penelepon membatalkan, tutup layarnya.
+      if (S.state === "idle") {
+        closeIncomingPopup();
+        return;
+      }
       // Di grup, satu penolakan bukan akhir panggilan: keluarkan peer itu saja.
       if (S.pcs.size > 1) {
         const e = S.pcs.get(p.from);
@@ -676,7 +751,11 @@
     });
 
     await listen("lc://call-ended", (ev) => {
-      if (S.state === "idle") return;
+      if (S.state === "idle") {
+        // Masih dering (belum dijawab): penelepon menutup panggilan.
+        closeIncomingPopup();
+        return;
+      }
       const p = ev.payload;
       if (p && p.from) dropPeer(p.from, p.reason || "keluar");
     });
@@ -689,6 +768,7 @@
     rejectCall,
     hangup,
     setNameResolver,
+    setPhotoResolver,
     state: () => S.state,
     isGroup,
     peerCount: () => S.pcs.size,

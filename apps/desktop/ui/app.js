@@ -71,6 +71,7 @@ const I18N = {
     "msg.deleteMe": "Hapus untuk saya",
     "msg.deleteAll": "Hapus untuk semua",
     "msg.sent": "Terkirim",
+    "msg.queued": "Menunggu user online",
     "msg.delivered": "Terkirim",
     "msg.read": "Dibaca",
     "msg.deletedMe": "Dihapus untuk saya",
@@ -150,12 +151,18 @@ const I18N = {
     "settings.download": "Unduh & pasang {v}",
     "settings.downloading": "Mengunduh…",
     "settings.downloadingHint": "Mengunduh installer {v}…",
-    "settings.installStarted": "Installer dijalankan. Dekat akan ditutup lalu dipasang ulang.",
+    "settings.installStarted": "Installer dijalankan. Dekat akan ditutup, dipasang ulang, lalu terbuka lagi.",
     "settings.updateFail": "Gagal memasang update: {e}",
     "settings.noAsset": "Versi {v} tersedia, tapi aset installer tidak ditemukan. Buka halaman rilis GitHub.",
     "settings.checking": "Memeriksa…",
     "settings.contacting": "Menghubungi GitHub…",
     "settings.checkFail": "Gagal cek update: {e}",
+    "settings.changelog": "Riwayat perubahan",
+    "settings.changelogHint": "Catatan rilis ikut terpasang di app — tidak perlu buka GitHub.",
+    "changelog.title": "Yang baru di Dekat {v}",
+    "changelog.titleAll": "Yang baru di Dekat",
+    "changelog.hint": "Bisa dibuka lagi kapan saja di Pengaturan → Tentang.",
+    "changelog.empty": "Belum ada catatan rilis untuk versi ini.",
     "home.newChat": "Chat baru",
     "home.check": "Cek update",
     "home.settings": "Pengaturan",
@@ -273,6 +280,7 @@ const I18N = {
     "msg.deleteMe": "Delete for me",
     "msg.deleteAll": "Delete for everyone",
     "msg.sent": "Sent",
+    "msg.queued": "Waiting for user online",
     "msg.delivered": "Delivered",
     "msg.read": "Read",
     "msg.deletedMe": "Deleted for me",
@@ -352,12 +360,18 @@ const I18N = {
     "settings.download": "Download & install {v}",
     "settings.downloading": "Downloading…",
     "settings.downloadingHint": "Downloading installer {v}…",
-    "settings.installStarted": "Installer launched. Dekat will close and reinstall.",
+    "settings.installStarted": "Installer launched. Dekat will close, update, then reopen automatically.",
     "settings.updateFail": "Failed to install update: {e}",
     "settings.noAsset": "Version {v} exists, but no installer asset was found. Open the GitHub release page.",
     "settings.checking": "Checking…",
     "settings.contacting": "Contacting GitHub…",
     "settings.checkFail": "Failed to check updates: {e}",
+    "settings.changelog": "Changelog",
+    "settings.changelogHint": "Release notes ship with the app — no need to open GitHub.",
+    "changelog.title": "What's new in Dekat {v}",
+    "changelog.titleAll": "What's new in Dekat",
+    "changelog.hint": "Open it again anytime in Settings → About.",
+    "changelog.empty": "No release notes for this version yet.",
     "home.newChat": "New chat",
     "home.check": "Check for updates",
     "home.settings": "Settings",
@@ -466,7 +480,7 @@ const EMOJI_GROUPS = {
   "Alam": ["🔥","✨","⭐","🌟","💫","⚡","☀️","⛅","🌧","⛈","🌩","❄️","⛄","🌊","🌈","🌸","🌺","🌻","🌹","🍀","🌿","🍁","🌙","🌞","💧","🌍","🌏","🌕"],
   "Makan": ["🍕","🍔","🍟","🌭","🍿","🥐","🍞","🧀","🥚","🍳","🥞","🍗","🍜","🍲","🍛","🍣","🍱","🍤","🍙","🍚","🥟","🍦","🍧","🍨","🍩","🍪","🎂","🍰","🧁","🍫","🍬","🍭","☕","🍵","🧋","🥤","🍺","🍻","🥂","🍷"],
   "Aktivitas": ["⚽","🏀","🏈","⚾","🎾","🏐","🏉","🎱","🏓","🏸","🥊","🎯","🎳","🎮","🎲","🧩","🎨","🎬","🎤","🎧","🎼","🎹","🥁","🎸","🎺","🎻","🏆","🥇","🥈","🥉","🎉","🎊","🎈","🎁"],
-  "Simbol": ["✅","❌","❗","❓","⚠️","🚫","♻️","💯","🔔","📌","📍","🔗","📎","💡","🔍","🔒","🔓","🔑","📱","💻","⌨️","💾","📷","📞","📢","📣","⏰","⌛","📅","✂️","🗑","⚙️","🔧","🔨","🚗","🚲","✈️","🚀","🏠","🏢","🚪"],
+  "Simbol": ["✅","❌","❗","❓","⚠️","🚫","♻️","💯","🔔","📌","📍","🔗","📎","💡","🔍","🔒","🔓","🔑","📱","💻","⌨️","💾","📷","📞","📢","📣","⏰","📅","✂️","🗑","⚙️","🔧","🔨","🚗","🚲","✈️","🚀","🏠","🏢","🚪"],
   "Hewan": ["🐶","🐱","🐭","🐹","🐰","🦊","🐻","🐼","🐨","🐯","🦁","🐮","🐷","🐸","🐵","🐔","🐧","🐦","🦆","🦉","🐺","🐴","🦄","🐝","🦋","🐌","🐞","🐢","🐍","🐙","🦀","🐠","🐟","🐬","🐳","🦈","🐊"],
 };
 
@@ -557,9 +571,42 @@ function threadPhoto(thread) {
   return (p && p.avatar) || null;
 }
 
+// Foto peer disimpan di localStorage supaya avatar tetap tampil di riwayat
+// grup walau pengirimnya sedang offline (daftar peer hanya berisi yang online).
+const PEER_PHOTOS_KEY = "dekat.peerPhotos";
+let peerPhotos = (() => {
+  try {
+    const obj = JSON.parse(window.localStorage.getItem(PEER_PHOTOS_KEY) || "{}");
+    return obj && typeof obj === "object" ? obj : {};
+  } catch (_) {
+    return {};
+  }
+})();
+
+function rememberPeerPhotos(list) {
+  let changed = false;
+  for (const p of list || []) {
+    if (p && p.id && typeof p.avatar === "string" && p.avatar && peerPhotos[p.id] !== p.avatar) {
+      peerPhotos[p.id] = p.avatar;
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  try {
+    window.localStorage.setItem(PEER_PHOTOS_KEY, JSON.stringify(peerPhotos));
+  } catch (_) {}
+}
+
+/** Foto pengirim: dari peer yang online, atau cache terakhir yang tersimpan. */
+function peerPhoto(id) {
+  const p = S.peers.find((x) => x.id === id);
+  if (p && p.avatar) return p.avatar;
+  return peerPhotos[id] || null;
+}
+
 function mergePeers(incoming) {
   const prev = new Map(S.peers.map((p) => [p.id, p]));
-  return (incoming || []).map((p) => {
+  const merged = (incoming || []).map((p) => {
     const old = prev.get(p.id) || {};
     return {
       ...p,
@@ -567,6 +614,8 @@ function mergePeers(incoming) {
       avatar: p.avatar !== undefined ? p.avatar : (old.avatar || null),
     };
   });
+  rememberPeerPhotos(merged);
+  return merged;
 }
 
 function isBlocked(id) {
@@ -626,6 +675,30 @@ function sepLabel(ts) {
 }
 
 /* ---------------- render ---------------- */
+// Warna aksen untuk teks di atas bubble masuk (mis. nama pengirim pada
+// kutipan reply). Kalau aksennya terlalu dekat dengan warna bubble — seperti
+// hitam di tema gelap — pakai warna teks bubble supaya tetap terbaca.
+function accentTextColor(accent, bubbleBg, fallback) {
+  const norm = (v) => {
+    const hex = String(v || "").toLowerCase();
+    if (/^#[0-9a-f]{6}$/.test(hex)) return hex;
+    if (/^#[0-9a-f]{3}$/.test(hex)) return "#" + hex.slice(1).split("").map((c) => c + c).join("");
+    return null;
+  };
+  const a = norm(accent);
+  const b = norm(bubbleBg);
+  if (!a || !b) return accent;
+  const lum = (hex) => {
+    const lin = (i) => {
+      const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin(1) + 0.7152 * lin(3) + 0.0722 * lin(5);
+  };
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+  const ratio = (hi + 0.05) / (lo + 0.05);
+  return ratio < 3 ? fallback : accent;
+}
 function applySettings() {
   const s = S.settings;
   document.documentElement.dataset.theme = s.theme === "dark" ? "dark" : "light";
@@ -635,11 +708,14 @@ function applySettings() {
   root.setProperty("--accent", accent);
   root.setProperty("--bg-bubble-out", s.bubble_out || accent);
   // Pada tema gelap, aksen gelap membuat ikon menyatu dengan latar. Pakai
-  // aksen terang untuk ikon agar tetap terlihat.
+  // aksen terang untuk ikon agar tetap terlihat. Hal yang sama berlaku untuk
+  // teks aksen (mis. nama pengirim pada kutipan reply).
   const dark = s.theme === "dark";
   const hex = String(accent).toLowerCase();
   const isDarkAccent = /^#(0[0-9a-f]|1[0-9a-f]|2[0-9a-f]|3[0-9a-f])/.test(hex);
   root.setProperty("--icon-accent", dark && isDarkAccent ? "#f5f5f7" : accent);
+  const bubbleIn = s.bubble_in || (dark ? "#3a3a3c" : "#e9e9eb");
+  root.setProperty("--accent-contrast", accentTextColor(accent, bubbleIn, dark ? "#fff" : "#000"));
   if (s.bubble_in) root.setProperty("--bg-bubble-in", s.bubble_in);
   else root.removeProperty("--bg-bubble-in");
   root.setProperty("--radius", (Number(s.radius) || 18) + "px");
@@ -1050,10 +1126,33 @@ function fileCard(m) {
   return card;
 }
 
+const CLOCK_ICON =
+  '<svg class="tick wait" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">' +
+  '<circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.6"/>' +
+  '<path d="M8 4.7V8l2.3 1.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+  '</svg>';
+
 function tickHtml(m) {
   if (m.read) return `${tr("msg.read")} <span class="tick read">✓✓</span>`;
   if (m.delivered) return `${tr("msg.delivered")} <span class="tick">✓✓</span>`;
+  if (m.queued) return `${tr("msg.queued")} ${CLOCK_ICON}`;
   return `${tr("msg.sent")} <span class="tick">✓</span>`;
+}
+
+// Id pesan yang dititipkan outbox (peer offline). Event `lc://msg` bisa datang
+// sebelum hasil invoke("send"), jadi id disimpan dulu lalu diterapkan saat
+// pesannya muncul di daftar.
+const pendingQueued = new Set();
+
+function markQueued(threadId, id) {
+  pendingQueued.add(id);
+  const arr = S.messages.get(threadId) || [];
+  const m = arr.find((x) => x.id === id);
+  if (!m) return;
+  m.queued = true;
+  pendingQueued.delete(id);
+  const el = document.querySelector(`.meta[data-for="${id}"][data-last="1"]`);
+  if (el) el.innerHTML = tickHtml(m);
 }
 
 const URL_RE = /((?:https?:\/\/|www\.)[^\s<>"']+)/gi;
@@ -1099,6 +1198,12 @@ function bubbleRow(m, cont, showSender, group, animate, endsRun) {
     showMessageMenu(e, m);
   };
   const stack = h("div", "stack");
+  // Chat grup: foto pengirim di baris pertama rangkaian, baris lanjutan diberi
+  // spacer selebar avatar supaya gelembung tetap sejajar.
+  if (group && !m.mine) {
+    row.classList.add("grp");
+    row.appendChild(cont ? h("div", "msg-avatar-gap") : avatarEl(m.from_name, "msg-avatar", false, peerPhoto(m.from_id)));
+  }
   if (showSender && !m.mine && group && !cont) stack.appendChild(h("div", "sender", m.from_name));
 
   if (m.reply_to) {
@@ -1287,13 +1392,15 @@ async function sendMessage() {
     return toast(tr("chat.blocked"), tr("chat.placeholder.blocked"));
   }
   const replyTo = S.replyTo;
+  const threadId = S.active;
   input.value = "";
   S.drafts.delete(S.active);
   autosize();
   updateSendState();
   try {
-    await invoke("send", { threadId: S.active, body, replyTo });
+    const res = await invoke("send", { threadId, body, replyTo });
     if (replyTo) clearReply();
+    if (res && res.queued && res.id) markQueued(threadId, res.id);
   } catch (err) {
     toast(tr("msg.failSend"), String(err));
   }
@@ -1687,6 +1794,7 @@ async function pairingModal() {
       const addr = await invoke("add_peer_uri", { uri: v });
       $("pair-hint").textContent = tr("pair.connected", { addr });
       S.peers = await invoke("peers");
+      rememberPeerPhotos(S.peers);
       renderPeers();
     } catch (err) {
       $("pair-hint").textContent = tr("pair.fail", { e: String(err) });
@@ -1934,7 +2042,13 @@ function settingsModal(initialTab) {
       <div class="row-line"><span>${escapeHtml(tr("settings.version"))} <b id="st-version">…</b></span>
         <button class="btn sm" id="st-update">${escapeHtml(tr("settings.check"))}</button>
       </div>
-      <div class="hint" id="st-update-hint">${escapeHtml(tr("settings.checkHint"))}</div>`;
+      <div class="hint" id="st-update-hint">${escapeHtml(tr("settings.checkHint"))}</div>
+      <h4>${escapeHtml(tr("settings.changelog"))}</h4>
+      <div class="hint" style="margin:0 0 8px">${escapeHtml(tr("settings.changelogHint"))}</div>
+      ${changelogHtml(
+        changelogEntries().sort((a, b) => compareVersion(b.version, a.version)),
+        true
+      )}`;
     let pendingUpdate = null;
     invoke("app_version")
       .then((v) => { const el = $("st-version"); if (el) el.textContent = "v" + v; })
@@ -2239,6 +2353,10 @@ async function wireEvents() {
     if (!S.messages.has(threadId)) S.messages.set(threadId, []);
     const arr = S.messages.get(threadId);
     if (!arr.some((m) => m.id === message.id)) arr.push(message);
+    if (pendingQueued.has(message.id)) {
+      message.queued = true;
+      pendingQueued.delete(message.id);
+    }
     if (thread) {
       const i = S.threads.findIndex((x) => x.id === thread.id);
       if (i >= 0) S.threads[i] = thread; else S.threads.unshift(thread);
@@ -2470,11 +2588,117 @@ function initSidebarResize() {
 }
 
 /* ---------------- boot ---------------- */
+/* ---------------- changelog: panel "Yang baru" + Pengaturan → Tentang ---------------- */
+const CHANGELOG_SEEN_KEY = "dekat.changelogSeen";
+
+function changelogEntries() {
+  const list = Array.isArray(window.DEKAT_CHANGELOG) ? window.DEKAT_CHANGELOG : [];
+  return list.filter((e) => e && typeof e.version === "string" && (Array.isArray(e.id) || Array.isArray(e.en)));
+}
+
+function versionParts(v) {
+  return String(v).replace(/^v/i, "").split(/[.\-+ ]/).map((n) => parseInt(n, 10) || 0);
+}
+
+/** Bandingkan versi "0.10.0" > "0.9.9" (numerik, bukan per huruf). */
+function compareVersion(a, b) {
+  const pa = versionParts(a);
+  const pb = versionParts(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
+function changelogBullets(entry) {
+  const lang = S.settings.lang === "en" ? "en" : "id";
+  const list = Array.isArray(entry[lang]) && entry[lang].length ? entry[lang] : entry.id;
+  return Array.isArray(list) ? list : [];
+}
+
+function changelogHtml(entries, inline) {
+  if (!entries.length) return `<p class="changelog-empty">${escapeHtml(tr("changelog.empty"))}</p>`;
+  const blocks = entries.map((e) => `
+    <div class="changelog-entry">
+      <div class="changelog-ver">v${escapeHtml(e.version)}${
+        e.date ? `<span class="changelog-date">${escapeHtml(e.date)}</span>` : ""
+      }</div>
+      <ul>${changelogBullets(e).map((b) => `<li>${escapeHtml(b)}</li>`).join("")}</ul>
+    </div>`).join("");
+  return `<div class="changelog-list${inline ? " inline" : ""}">${blocks}</div>`;
+}
+
+/** Daftar versi yang sudah pernah dilihat; `null` berarti belum pernah ada panel. */
+function readSeenVersions() {
+  try {
+    const raw = window.localStorage.getItem(CHANGELOG_SEEN_KEY);
+    if (!raw) return null;
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.map(String) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSeenVersions(list) {
+  try {
+    window.localStorage.setItem(CHANGELOG_SEEN_KEY, JSON.stringify(list));
+  } catch {
+    /* localStorage penuh/diblokir: panel tetap jalan, hanya tidak diingat */
+  }
+}
+
+/** Panel yang bisa ditutup, isinya catatan rilis versi yang belum dilihat. */
+function changelogPanel(entries) {
+  const title = entries.length === 1
+    ? tr("changelog.title", { v: entries[0].version })
+    : tr("changelog.titleAll");
+  openModal(`
+    <h3>${escapeHtml(title)}</h3>
+    ${changelogHtml(entries, false)}
+    <div class="hint" style="margin:0 0 12px">${escapeHtml(tr("changelog.hint"))}</div>
+    <div class="actions">
+      <button class="btn primary" id="cl-ok">${escapeHtml(tr("btn.close"))}</button>
+    </div>`, "changelog");
+  $("cl-ok").onclick = () => closeModal();
+}
+
+/**
+ * Dipanggil sekali saat boot. `returningUser` berarti app ini sudah pernah
+ * dipakai (ada riwayat chat/peer), jadi belum adanya kunci "sudah dilihat"
+ * dibaca sebagai update pertama, bukan install baru.
+ */
+async function changelogAfterUpdate(returningUser) {
+  const all = changelogEntries();
+  if (!all.length) return;
+  let version = "";
+  try {
+    version = String(await invoke("app_version"));
+  } catch {
+    return; // versi tidak diketahui: jangan menebak, panel dilewati
+  }
+  const known = all.filter((e) => compareVersion(e.version, version) <= 0);
+  const seen = readSeenVersions();
+  if (seen === null && !returningUser) {
+    // Install baru: belum ada update, cukup tandai sudah dilihat.
+    writeSeenVersions(known.map((e) => e.version));
+    return;
+  }
+  const shown = seen || [];
+  const unseen = known
+    .filter((e) => !shown.includes(e.version))
+    .sort((a, b) => compareVersion(b.version, a.version));
+  if (!unseen.length) return;
+  changelogPanel(unseen);
+  writeSeenVersions(shown.concat(unseen.map((e) => e.version)));
+}
+
 async function boot() {
   const b = await invoke("bootstrap");
   S.me = b.me;
   S.threads = b.threads;
-  S.peers = b.peers;
+  S.peers = mergePeers(b.peers);
   S.blocked = b.blocked || [];
   S.settings = Object.assign(S.settings, b.settings || {});
   // Selalu mulai di Home, bukan langsung ke chat terakhir.
@@ -2717,10 +2941,16 @@ async function boot() {
     window.DekatCall.setNameResolver(
       (id) => (S.peers.find((p) => p.id === id) || {}).name || String(id).slice(0, 6)
     );
+    window.DekatCall.setPhotoResolver((id) => peerPhoto(id));
     await window.DekatCall.init();
   }
 
   setInterval(refreshThreads, 15000); // sinkron ringan (presence/status)
+
+  // Panel "Yang baru" muncul sekali di start pertama setelah update.
+  await changelogAfterUpdate(
+    S.threads.length > 0 || S.peers.length > 0 || S.blocked.length > 0
+  ).catch(() => {});
 }
 
 boot().catch((err) => {

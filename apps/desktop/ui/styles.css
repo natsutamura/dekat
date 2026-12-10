@@ -141,13 +141,19 @@ body.resizing iframe,body.resizing .messages{pointer-events:none}
 .bubble a{color:inherit;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
 .row:not(.me) .bubble a{color:var(--accent)}
 .sender{font-size:calc(11px * var(--scale));color:var(--text-2);margin:0 4px 2px}
+/* Chat grup: foto profil pengirim di kiri baris pertama rangkaian pesan. */
+.row.grp{align-items:flex-end}
+.msg-avatar,.msg-avatar-gap{width:26px;height:26px;margin-right:7px;flex:0 0 auto}
+.msg-avatar{font-size:calc(11px * var(--scale))}
 .meta{font-size:calc(10.5px * var(--scale));color:var(--text-2);margin:2px 6px 0;align-self:flex-end}
 .meta .tick{color:var(--text-2)}
 .meta .tick.read{color:var(--accent)}
+.meta svg.tick{width:calc(11px * var(--scale));height:calc(11px * var(--scale));vertical-align:-1.5px;
+               margin-left:1px;opacity:.85}
 
-.reply-quote{max-width:100%;border-left:3px solid var(--accent);background:rgba(127,127,127,.12);
+.reply-quote{max-width:100%;border-left:3px solid var(--accent-contrast,var(--accent));background:rgba(127,127,127,.12);
              border-radius:8px;padding:4px 8px;margin-bottom:4px;font-size:calc(12px * var(--scale))}
-.reply-quote-name{font-weight:600;color:var(--accent);margin-bottom:1px}
+.reply-quote-name{font-weight:600;color:var(--accent-contrast,var(--accent));margin-bottom:1px}
 .reply-quote-text{color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .row.me .reply-quote{background:rgba(255,255,255,.16);border-left-color:#fff}
 .row.me .reply-quote-name{color:#fff}
@@ -171,7 +177,7 @@ body.resizing iframe,body.resizing .messages{pointer-events:none}
 .reply-bar{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:7px 14px 0;background:var(--bg-window)}
 .reply-bar[hidden]{display:none}
 .reply-bar-main{flex:1;min-width:0;border-left:3px solid var(--accent);padding-left:8px}
-.reply-bar-name{font-size:11.5px;font-weight:600;color:var(--accent)}
+.reply-bar-name{font-size:11.5px;font-weight:600;color:var(--accent-contrast,var(--accent))}
 .reply-bar-text{font-size:12px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .reply-bar-x{border:0;background:transparent;color:var(--text-2);font-size:14px;cursor:pointer;padding:2px 4px}
 .reply-bar-x:hover{color:var(--text)}
@@ -345,16 +351,42 @@ body.resizing iframe,body.resizing .messages{pointer-events:none}
 .call-btn:hover{background:rgba(127,127,127,.3)}
 .call-btn.on{background:var(--idle);color:#fff}
 .call-btn.end{background:var(--dnd);color:#fff}
+.call-btn.end svg{width:18px;height:18px;transform:rotate(135deg)}
 .call-btn.ok{background:var(--online);color:#fff;transform:rotate(135deg)}
 
-.call-pop{position:fixed;right:16px;top:16px;z-index:65;display:flex;align-items:center;gap:10px;
-          background:var(--bg-window);border:1px solid var(--border);border-radius:14px;
-          box-shadow:var(--shadow);padding:11px 13px;min-width:290px;animation:call-in .18s ease-out}
-.call-pop-av{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;color:#fff;
-             font-weight:600;background:linear-gradient(160deg,#0a84ff,#5e5ce6);flex:0 0 auto}
-.call-pop-meta{flex:1;min-width:0}
-.call-pop-name{font-size:13.5px;font-weight:600}
-.call-pop-sub{font-size:11.5px;color:var(--text-2);margin-top:1px}
+/* ---------------- Layar panggilan masuk ---------------- */
+/* Menutup seluruh jendela aplikasi: avatar, nama, Tolak & Terima. */
+.call-screen{position:fixed;inset:0;z-index:72;display:flex;flex-direction:column;align-items:center;
+             justify-content:center;gap:4px;padding:28px;text-align:center;
+             background:linear-gradient(180deg,rgba(0,0,0,.02),rgba(0,0,0,.06)),var(--bg-window);
+             animation:call-in .18s ease-out}
+.call-screen:focus{outline:none}
+.call-screen-av{width:min(34vw,148px);height:min(34vw,148px);border-radius:50%;display:grid;place-items:center;
+                color:#fff;font-size:min(15vw,60px);font-weight:600;overflow:hidden;margin-bottom:18px;
+                box-shadow:0 12px 32px rgba(0,0,0,.18)}
+.call-screen-av img{width:100%;height:100%;object-fit:cover;display:block}
+.call-screen-name{font-size:min(6vw,24px);font-weight:700;letter-spacing:-.01em;max-width:100%;
+                  overflow-wrap:anywhere}
+.call-screen-sub{font-size:13px;color:#636366;margin-top:3px}
+[data-theme="dark"] .call-screen-sub{color:var(--text-2)}
+.call-screen-actions{display:flex;gap:min(14vw,72px);margin-top:min(9vh,60px)}
+.call-screen-btn{display:flex;flex-direction:column;align-items:center;gap:8px;border:0;background:transparent;
+                 color:var(--text);font:inherit;font-size:12px;cursor:pointer;padding:0}
+.call-screen-btn .disc{width:62px;height:62px;border-radius:50%;display:grid;place-items:center;color:#fff;
+                       transition:filter .12s,transform .12s}
+.call-screen-btn svg{width:32px;height:32px;overflow:visible}
+.call-screen-btn.end .disc{background:var(--dnd)}
+.call-screen-btn.ok .disc{background:var(--online)}
+/* Glyph yang sama: Tolak diputar 135° (gagang menghadap bawah), Terima miring tipis. */
+.call-screen-btn.end svg{transform:rotate(135deg)}
+.call-screen-btn.ok svg{transform:rotate(-8deg)}
+.call-screen-btn .lbl{font-weight:600}
+.call-screen-btn:hover .disc{filter:brightness(1.08)}
+.call-screen-btn:active .disc{transform:scale(.95)}
+.call-screen-btn:focus-visible{outline:none}
+.call-screen-btn:focus-visible .disc{outline:2px solid var(--accent);outline-offset:3px}
+.call-screen-btn:disabled{cursor:default;opacity:.55}
+.call-screen-btn:disabled .disc{filter:none;transform:none}
 
 /* toggle "Jalankan saat login" */
 .toggle{position:relative;display:inline-flex;width:38px;height:22px;flex:0 0 auto;cursor:pointer}
@@ -408,5 +440,17 @@ body.resizing iframe,body.resizing .messages{pointer-events:none}
 .settings-pane h4{font-size:13px;margin:14px 0 6px;color:var(--text-2);font-weight:600}
 .settings-pane h4:first-child{margin-top:0}
 .settings-foot{display:flex;justify-content:space-between;gap:8px;padding:12px 16px;border-top:1px solid var(--border)}
+
+/* ---------------- changelog: panel "Yang baru" + Tentang ---------------- */
+.modal.changelog{width:520px;max-width:92vw;max-height:min(560px,84vh);display:flex;flex-direction:column}
+.changelog-list{display:flex;flex-direction:column;gap:14px;flex:1;min-height:0;overflow-y:auto;
+                margin:4px 0 12px;padding-right:2px}
+.changelog-list.inline{flex:none;min-height:0;overflow:visible;margin:0}
+.changelog-entry{display:flex;flex-direction:column;gap:5px}
+.changelog-ver{display:flex;align-items:baseline;gap:8px;font-size:13px;font-weight:600}
+.changelog-ver .changelog-date{font-size:11.5px;font-weight:400;color:var(--text-2)}
+.changelog-entry ul{margin:0;padding-left:18px;font-size:12.8px;line-height:1.55}
+.changelog-entry li{margin:2px 0}
+.changelog-empty{font-size:12.5px;color:var(--text-2)}
 
 

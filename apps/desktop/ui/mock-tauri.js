@@ -25,9 +25,13 @@
     },
   ];
 
+  // Foto contoh: SVG inline supaya preview tidak butuh file gambar.
+  const photo = (bg, fg) => "data:image/svg+xml;charset=utf-8," + encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect width="96" height="96" fill="${bg}"/>` +
+    `<circle cx="48" cy="36" r="17" fill="${fg}"/><circle cx="48" cy="86" r="30" fill="${fg}"/></svg>`);
   const peers = [
-    { id: "p-dimas", name: "dimas", os: "linux", fp: "dimas#a1b2", addr: "10.10.1.31:41235", status: "online", online: true },
-    { id: "p-sinta", name: "sinta", os: "android", fp: "sinta#c3d4", addr: "10.10.1.44:41235", status: "online", online: true },
+    { id: "p-dimas", name: "dimas", os: "linux", fp: "dimas#a1b2", addr: "10.10.1.31:41235", status: "online", online: true, avatar: photo("#f0a35e", "#b4531a") },
+    { id: "p-sinta", name: "sinta", os: "android", fp: "sinta#c3d4", addr: "10.10.1.44:41235", status: "online", online: true, avatar: photo("#8f7bff", "#4b3aa6") },
     { id: "p-adit", name: "adit (PC)", os: "windows", fp: "adit#e5f6", addr: "10.10.1.52:41235", status: "online", online: true },
     { id: "p-nadia", name: "nadia", os: "android", fp: "nadia#9988", addr: "10.10.1.61:41235", status: "idle", online: true },
     { id: "p-rian", name: "rian", os: "windows", fp: "rian#7766", addr: "10.10.1.72:41235", status: "dnd", online: true },
@@ -57,15 +61,17 @@
   const byThread = { "#g1": group, "p-dimas": dmDimas, "p-sinta": [], "p-adit": [] };
 
   const results = {
+    send: () => ({ queued: false, id: null }),
     bootstrap: {
       me,
       threads,
       peers,
       settings: {
         theme: (location.search.includes("theme=dark") ? "dark" : "light"),
-        accent: "#0b84ff", bubble_in: "", bubble_out: "", radius: 18, scale: 1,
+        accent: "#0b84ff", bubble_in: "", bubble_out: "", radius: 18, scale: 1, lang: "id",
       },
     },
+    app_version: () => "0.4.0",
     messages: (a) => byThread[a.threadId] || [],
     peers: () => peers,
     call_offer: () => null,

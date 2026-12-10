@@ -352,10 +352,14 @@ fn bootstrap(state: State<AppState>) -> Result<Bootstrap, String> {
 #[tauri::command]
 #[allow(non_snake_case)] // argumen camelCase biar cocok dengan invoke() di JS
 fn messages(state: State<AppState>, threadId: String, limit: Option<usize>) -> Result<Vec<StoredMessage>, String> {
-    state
+    let mut msgs = state
         .store
         .messages(&threadId, limit.unwrap_or(500))
-        .map_err(e2s)
+        .map_err(e2s)?;
+    // Pesan yang masih di outbox tetap berstatus "menunggu user online" walau
+    // thread-nya ditutup lalu dibuka lagi (status ini tidak ada di DB).
+    state.node.mark_queued(&mut msgs);
+    Ok(msgs)
 }
 
 #[tauri::command]
@@ -422,6 +426,14 @@ fn create_group(
     Ok(t)
 }
 
+/// Hasil `send`: `queued` true kalau peer DM sedang offline dan pesan
+/// dititipkan, jadi UI bisa menampilkan "Menunggu user online".
+#[derive(serde::Serialize)]
+struct SendResult {
+    queued: bool,
+    id: Option<String>,
+}
+
 #[tauri::command]
 #[allow(non_snake_case)] // argumen camelCase biar cocok dengan invoke() di JS
 fn send(
@@ -429,10 +441,13 @@ fn send(
     threadId: String,
     body: String,
     replyTo: Option<ReplyRef>,
-) -> Result<(), String> {
+) -> Result<SendResult, String> {
     let st = state.inner().clone();
     if body.trim().is_empty() {
-        return Ok(());
+        return Ok(SendResult {
+            queued: false,
+            id: None,
+        });
     }
     let t = st
         .store
@@ -442,7 +457,7 @@ fn send(
     if t.kind == "dm" && is_blocked(&st.store, &t.id) {
         return Err("kontak ini diblokir".into());
     }
-    match t.kind.as_str() {
+    let (queued, id) = match t.kind.as_str() {
         "group" => {
             // Room id tetap dipakai walau anggota berubah, supaya riwayat grup
             // tidak "hilang" setelah admin mengeluarkan seseorang.
@@ -456,19 +471,23 @@ fn send(
                     replyTo,
                 )
                 .map_err(e2s)?;
+            (false, None)
         }
         "broadcast" => {
             st.node
                 .send_text_reply(BROADCAST, &body, replyTo)
                 .map_err(e2s)?;
+            (false, None)
         }
         _ => {
-            st.node
-                .send_text_reply(&t.id, &body, replyTo)
+            let (id, queued) = st
+                .node
+                .send_text_reply_queued(&t.id, &body, replyTo)
                 .map_err(e2s)?;
+            (queued, Some(id))
         }
-    }
-    Ok(())
+    };
+    Ok(SendResult { queued, id })
 }
 
 #[tauri::command]
@@ -821,6 +840,7 @@ async fn send_file(
                 }),
                 reply_to: None,
                 reactions: Vec::new(),
+                queued: false,
             };
             st.store.save_message(&m).map_err(e2s)?;
             let _ = app.emit(
@@ -888,6 +908,7 @@ async fn send_file_path(
         }),
         reply_to: None,
         reactions: Vec::new(),
+        queued: false,
     };
     st.store.save_message(&m).map_err(e2s)?;
     let _ = app.emit(
@@ -1033,39 +1054,26 @@ fn sync_reactions_to_peer(st: &AppState, peer_id: &str) {
     }
 }
 
-/// Notifikasi native saat pesan masuk dan jendela tidak fokus.
-fn notify_incoming(app: &tauri::AppHandle, msg: &StoredMessage, thread_id: &str) {
-    use tauri_plugin_notification::NotificationExt;
-    let body = if msg.body.trim().is_empty() {
-        match &msg.attachment {
-            Some(a) => format!("📎 {}", a.name),
-            None => "(kosong)".to_string(),
-        }
-    } else {
-        msg.body.chars().take(140).collect()
-    };
-
-    // Error-nya JANGAN ditelan: notifikasi yang gagal tanpa jejak membuat
-    // "popup tidak muncul" mustahil didiagnosis dari sisi user.
-    if let Err(e) = app
-        .notification()
-        .builder()
-        .title(&msg.from_name)
-        .body(&body)
-        .show()
-    {
-        eprintln!("[notify] gagal tampilkan notifikasi: {e}");
-        let _ = app.emit("lc://warn", format!("notifikasi gagal: {e}"));
+/// Putuskan notifikasi apa yang dikirim untuk satu pesan masuk.
+///
+/// `dnd` (status "Jangan Ganggu") mematikan semuanya: toast in-app, popup, dan
+/// kedip taskbar. Pesannya sendiri tetap disimpan dan unread tetap bertambah.
+fn notify_flags(mine: bool, active: bool, in_foreground: bool, dnd: bool) -> (bool, bool) {
+    if dnd {
+        return (false, false);
     }
+    (!mine && !active, !mine && !in_foreground)
+}
 
-    // Kedipkan entri taskbar (Windows) / minta perhatian WM (Linux).
+/// Penanda pesan masuk: kedipkan entri taskbar (Windows) / minta perhatian WM
+/// (Linux). Notifikasi sistem sengaja TIDAK dikirim lagi karena Dekat sudah
+/// menampilkan popup sendiri — dulu keduanya muncul bersamaan dan terlihat dobel.
+fn notify_incoming(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let focused = win.is_focused().unwrap_or(true);
         if !focused {
             let _ = win.request_user_attention(Some(tauri::UserAttentionType::Informational));
         }
-        // Judul ikut menandai pesan belum dibaca, biar kelihatan di taskbar.
-        let _ = thread_id;
     }
 }
 
@@ -1356,6 +1364,7 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
                 attachment: None,
                 reply_to,
                 reactions: Vec::new(),
+                queued: false,
             };
             if st.store.save_message(&msg).is_err() {
                 return;
@@ -1365,23 +1374,24 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
                 let _ = st.store.bump_unread(&thread_id);
             }
             let thread = st.store.thread(&thread_id).ok().flatten();
-            // Notifikasi native hanya saat jendela tidak fokus/visible/minimized:
-            // Windows menekan banner untuk aplikasi foreground. In-app toast tetap
-            // mengikuti thread yang sedang dibuka.
+            // Saat jendela tidak fokus/visible/minimized: kedipkan taskbar dan
+            // tampilkan popup Dekat sendiri. In-app toast tetap mengikuti thread
+            // yang sedang dibuka.
             let win = app.get_webview_window("main");
             let focused = win.as_ref().and_then(|w| w.is_focused().ok()).unwrap_or(false);
             let visible = win.as_ref().and_then(|w| w.is_visible().ok()).unwrap_or(true);
             let minimized = win.as_ref().and_then(|w| w.is_minimized().ok()).unwrap_or(false);
             let in_foreground = focused && visible && !minimized;
-            let notify_inapp = !mine && !active;
-            let notify_native = !mine && !in_foreground;
+            // Status "Jangan Ganggu" mematikan notifikasi lewat notify_flags().
+            let (notify_inapp, notify_native) =
+                notify_flags(mine, active, in_foreground, st.node.status() == Status::Dnd);
             if notify_native {
-                // Notifikasi native + kedipkan taskbar. Ini yang bikin user tahu
-                // ada pesan walau app sedang di belakang.
-                notify_incoming(&app, &msg, &thread_id);
+                // Kedipkan taskbar, lalu tampilkan popup Dekat sendiri (satu-satunya
+                // notifikasi: tidak ada lagi toast sistem Windows di sebelahnya).
+                notify_incoming(&app);
 
-                // Popup sendiri: tetap muncul walau Focus Assist Windows
-                // menekan banner toast. Klik "Buka" membuka thread-nya.
+                // Popup sendiri, muncul juga saat Focus Assist Windows aktif.
+                // Klik "Buka" membuka thread-nya.
                 let popup_title = match &thread {
                     Some(t) if t.kind == "group" => format!("{} · {}", msg.from_name, t.name),
                     _ => msg.from_name.clone(),
@@ -1604,6 +1614,7 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
                 }),
                 reply_to: None,
                 reactions: Vec::new(),
+                queued: false,
             };
             let _ = st.store.save_message(&msg);
             let _ = st.store.bump_unread(&thread_id);
@@ -1664,6 +1675,7 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
                 }),
                 reply_to: None,
                 reactions: Vec::new(),
+                queued: false,
             };
             let _ = st.store.save_message(&msg);
             let _ = app.emit(
@@ -1687,6 +1699,10 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             if is_blocked(&st.store, &from) {
                 return;
             }
+            // Panggilan masuk butuh perhatian langsung: munculkan Dekat di paling
+            // atas (juga saat minimized di tray atau tertutup window lain) supaya
+            // layar panggilan bisa langsung dijawab.
+            show_main(app);
             let group_call = members.len() > 2;
             let caller = if from_name.trim().is_empty() {
                 "Seseorang".to_string()
@@ -1709,21 +1725,16 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             } else {
                 from.clone()
             };
-            {
-                use tauri_plugin_notification::NotificationExt;
-                let _ = app
-                    .notification()
-                    .builder()
-                    .title("Panggilan suara masuk")
-                    .body(&caller)
-                    .show();
-            }
             let body = if group_call {
                 format!("{caller} · panggilan grup")
             } else {
                 format!("{caller} sedang memanggil")
             };
-            show_notification_popup(&app, &st, &thread_id, "Panggilan suara", &body);
+            // Di status "Jangan Ganggu" tidak ada popup notifikasi; layar panggilan
+            // di app tetap muncul karena panggilan bukan notifikasi.
+            if st.node.status() != Status::Dnd {
+                show_notification_popup(&app, &st, &thread_id, "Panggilan suara", &body);
+            }
             let _ = app.emit(
                 "lc://call-incoming",
                 serde_json::json!({
@@ -2160,6 +2171,33 @@ struct UpdateInfo {
 }
 
 #[cfg(test)]
+mod notify_tests {
+    use super::*;
+
+    /// Status "Jangan Ganggu" mematikan toast in-app sekaligus popup + kedip
+    /// taskbar, apa pun posisi jendela saat pesan masuk.
+    #[test]
+    fn dnd_mematikan_semua_notifikasi() {
+        assert_eq!(notify_flags(false, false, true, true), (false, false));
+        assert_eq!(notify_flags(false, false, false, true), (false, false));
+        assert_eq!(notify_flags(false, true, false, true), (false, false));
+    }
+
+    /// Tanpa DND, perilaku lama harus tetap sama.
+    #[test]
+    fn tanpa_dnd_notifikasi_seperti_biasa() {
+        // Jendela di depan, thread lain dibuka: toast in-app saja.
+        assert_eq!(notify_flags(false, false, true, false), (true, false));
+        // Jendela di belakang/minimized: toast + popup.
+        assert_eq!(notify_flags(false, false, false, false), (true, true));
+        // Pesan sendiri (kiriman perangkat lain): tidak ada notifikasi.
+        assert_eq!(notify_flags(true, false, false, false), (false, false));
+        // Thread aktif, jendela di depan: tidak ada notifikasi.
+        assert_eq!(notify_flags(false, true, true, false), (false, false));
+    }
+}
+
+#[cfg(test)]
 mod update_tests {
     use super::*;
 
@@ -2181,6 +2219,47 @@ mod update_tests {
         assert!(v.get("assetName").is_some(), "assetName harus ada: {v}");
         assert!(v.get("pageUrl").is_some(), "pageUrl harus ada: {v}");
         assert!(v.get("download_url").is_none(), "snake_case tidak boleh dikirim: {v}");
+    }
+
+    /// Update harus meninggalkan app yang terbuka lagi: skrip menunggu installer
+    /// selesai (`-Wait`), menunggu exe tidak terkunci, lalu menjalankannya.
+    #[test]
+    fn skrip_relaunch_membuka_app_setelah_installer() {
+        let installer = std::path::Path::new(r"C:\Users\a\AppData\Local\Temp\Dekat-update-setup.exe");
+        let exe = std::path::Path::new(r"C:\Users\a\AppData\Local\Dekat\dekat-desktop.exe");
+        let s = update_relaunch_script(
+            &installer.to_string_lossy(),
+            &["/S".to_string()],
+            exe,
+            installer,
+        );
+        assert!(s.contains("-Wait"), "installer harus ditunggu: {s}");
+        assert!(
+            s.contains("$exe='C:\\Users\\a\\AppData\\Local\\Dekat\\dekat-desktop.exe'"),
+            "path exe yang baru harus dipakai: {s}"
+        );
+        assert!(
+            s.contains("{ Start-Process -FilePath $exe }"),
+            "exe harus dijalankan ulang setelah update: {s}"
+        );
+        assert!(s.contains("-ArgumentList @('/S')"), "mode senyap harus dipakai: {s}");
+        assert!(
+            s.contains("Remove-Item -LiteralPath 'C:\\Users\\a\\AppData\\Local\\Temp\\Dekat-update-setup.exe'"),
+            "installer sementara harus dihapus: {s}"
+        );
+    }
+
+    /// Kutip tunggal di path bisa merusak skrip PowerShell kalau tidak digandakan.
+    #[test]
+    fn skrip_relaunch_menggandakan_kutip_tunggal() {
+        let s = update_relaunch_script(
+            "msiexec",
+            &["/i".to_string(), r"C:\Temp\De'kat.msi".to_string()],
+            std::path::Path::new(r"C:\Apps\dekat-desktop.exe"),
+            std::path::Path::new(r"C:\Temp\De'kat.msi"),
+        );
+        assert!(s.contains("De''kat.msi"), "kutip tunggal harus di-escape: {s}");
+        assert!(s.contains("-ArgumentList @('/i','C:\\Temp\\De''kat.msi')"), "{s}");
     }
 }
 
@@ -2258,8 +2337,72 @@ async fn check_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
     .map_err(|e| e.to_string())?
 }
 
-/// Unduh installer rilis terbaru lalu jalankan. Windows: installer NSIS/MSI
-/// akan menggantikan aplikasi; proses ini keluar supaya file exe tidak terkunci.
+/// Skrip PowerShell: tunggu proses lama keluar, pasang update secara senyap,
+/// tunggu file exe tidak lagi dikunci installer, hapus installer sementara,
+/// lalu buka Dekat versi baru.
+///
+/// Dulu app hanya keluar setelah menyerahkan installer ke Windows, jadi setelah
+/// update pengguna harus membuka Dekat sendiri. Skrip ini yang membukanya lagi.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn update_relaunch_script(
+    program: &str,
+    args: &[String],
+    exe: &std::path::Path,
+    cleanup: &std::path::Path,
+) -> String {
+    // Kutip tunggal PowerShell di-escape dengan menggandakannya.
+    let q = |p: &str| format!("'{}'", p.replace('\'', "''"));
+    let arg_list = format!(
+        "@({})",
+        args.iter().map(|a| q(a)).collect::<Vec<_>>().join(",")
+    );
+    format!(
+        "$ErrorActionPreference='SilentlyContinue'; \
+$exe={exe}; $proc=[IO.Path]::GetFileNameWithoutExtension($exe); \
+Start-Sleep -Milliseconds 900; \
+Start-Process -FilePath {program} -ArgumentList {args} -Wait; \
+for($i=0; $i -lt 120; $i++){{ \
+  if(Get-Process -Name $proc -ErrorAction SilentlyContinue){{ break }}; \
+  try {{ $f=[IO.File]::Open($exe,'Open','ReadWrite','None'); $f.Close(); break }} \
+  catch {{ Start-Sleep -Milliseconds 500 }} \
+}}; \
+Remove-Item -LiteralPath {cleanup} -Force; \
+if(-not (Get-Process -Name $proc -ErrorAction SilentlyContinue)) {{ Start-Process -FilePath $exe }}",
+        exe = q(&exe.to_string_lossy()),
+        program = q(program),
+        args = arg_list,
+        cleanup = q(&cleanup.to_string_lossy()),
+    )
+}
+
+/// Jalankan `update_relaunch_script` di proses PowerShell terpisah, jadi skrip
+/// tetap hidup setelah app ini keluar.
+#[cfg(windows)]
+fn spawn_update_relauncher(
+    program: &str,
+    args: &[String],
+    exe: &std::path::Path,
+    cleanup: &std::path::Path,
+) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &update_relaunch_script(program, args, exe, cleanup),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("gagal memulai pemasang update: {e}"))
+}
+
+/// Unduh installer rilis terbaru lalu pasang. Windows: skrip relaunch yang
+/// menjalankan installer setelah proses ini keluar, lalu membuka Dekat lagi.
 #[tauri::command]
 #[allow(non_snake_case)] // biar cocok dengan invoke({ assetName })
 async fn install_update(
@@ -2301,20 +2444,24 @@ async fn install_update(
 
     #[cfg(windows)]
     {
-        if is_msi {
-            let msi = path.to_string_lossy().to_string();
-            std::process::Command::new("msiexec")
-                .args(["/i", msi.as_str(), "/qb", "/norestart"])
-                .spawn()
-                .map_err(|e| e.to_string())?;
+        // Installer dijalankan dari skrip terpisah: skrip menunggu app ini keluar,
+        // memasang update, lalu membuka Dekat lagi — jadi app tidak tertinggal mati
+        // setelah update.
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let (program, args) = if is_msi {
+            (
+                "msiexec".to_string(),
+                vec![
+                    "/i".to_string(),
+                    path.to_string_lossy().to_string(),
+                    "/qb".to_string(),
+                    "/norestart".to_string(),
+                ],
+            )
         } else {
-            std::process::Command::new(&path)
-                .arg("/S")
-                .spawn()
-                .map_err(|e| e.to_string())?;
-        }
-        // Beri installer waktu memulai sebelum process ini keluar.
-        std::thread::sleep(std::time::Duration::from_millis(400));
+            (path.to_string_lossy().to_string(), vec!["/S".to_string()])
+        };
+        spawn_update_relauncher(&program, &args, &exe, &path)?;
         app.exit(0);
     }
     #[cfg(not(windows))]
@@ -2471,9 +2618,9 @@ fn main() {
                     ),
                 ),
             };
-            // Instance tes memakai DEKAT_DISCOVERY=0 + DEKAT_SEED ke instance
-            // utama. spawn_discovery tidak jalan saat discovery=false, jadi
-            // dial seed secara eksplisit (dengan reconnect kalau putus).
+            // Seed loopback (DEKAT_SEED): saat discovery dimatikan, dial seed
+            // secara eksplisit dengan reconnect kalau putus. Dipakai skrip uji
+            // dan node yang diberi seed manual.
             if !discovery {
                 for seed in seeds {
                     let n = node.clone();

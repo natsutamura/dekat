@@ -12,6 +12,7 @@ use crate::{
     tls::Tls,
 };
 use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
@@ -234,6 +235,37 @@ struct MyProfile {
     avatar: Option<String>,
 }
 
+/// Pesan yang belum bisa dikirim karena peer sedang offline.
+///
+/// Disimpan ke `data_dir/outbox.json` supaya tetap terkirim setelah app
+/// ditutup-buka lagi.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Outbox {
+    peer: String,
+    frame: Frame,
+}
+
+/// Batas jumlah pesan tertunda, supaya file outbox tidak tumbuh tanpa henti.
+const MAX_OUTBOX: usize = 500;
+
+/// Muat outbox dari `data_dir/outbox.json` (kosong kalau belum ada / rusak).
+fn load_outbox(data_dir: &Path) -> Vec<Outbox> {
+    let path = data_dir.join("outbox.json");
+    std::fs::read(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Tulis outbox ke `data_dir/outbox.json`. Gagal tulis tidak boleh membuat
+/// kirim pesan gagal — outbox tetap ada di memori.
+fn save_outbox(data_dir: &Path, q: &[Outbox]) {
+    let path = data_dir.join("outbox.json");
+    if let Ok(raw) = serde_json::to_vec(q) {
+        let _ = std::fs::write(path, raw);
+    }
+}
+
 struct Inner {
     id: String,
     data_dir: PathBuf,
@@ -242,6 +274,7 @@ struct Inner {
     announce: Arc<Mutex<Announce>>,
     peers: Mutex<HashMap<String, Peer>>,
     conns: Mutex<HashMap<String, mpsc::Sender<Frame>>>,
+    outbox: Mutex<Vec<Outbox>>,
     connecting: Mutex<HashSet<String>>,
     events: broadcast::Sender<Event>,
     files_dir: PathBuf,
@@ -329,6 +362,7 @@ impl Node {
             announce: announce.clone(),
             peers: Mutex::new(HashMap::new()),
             conns: Mutex::new(HashMap::new()),
+            outbox: Mutex::new(load_outbox(&cfg.data_dir)),
             connecting: Mutex::new(HashSet::new()),
             events,
             files_dir: cfg.files_dir.clone().unwrap_or_else(|| cfg.data_dir.join("files")),
@@ -457,7 +491,20 @@ impl Node {
         body: &str,
         reply_to: Option<ReplyRef>,
     ) -> Result<String> {
-        let (msg_id, ts) =
+        let (msg_id, _queued) = self.send_text_reply_queued(to, body, reply_to)?;
+        Ok(msg_id)
+    }
+
+    /// Seperti [`Self::send_text_reply`], tapi mengembalikan `queued`: `true`
+    /// berarti peer sedang offline dan pesan dititipkan di outbox — akan
+    /// terkirim otomatis begitu peer muncul.
+    pub fn send_text_reply_queued(
+        &self,
+        to: &str,
+        body: &str,
+        reply_to: Option<ReplyRef>,
+    ) -> Result<(String, bool)> {
+        let (msg_id, ts, queued) =
             self.dispatch(vec![to.to_string()], to.to_string(), body, None, reply_to.clone())?;
         self.emit(Event::Text {
             id: msg_id.clone(),
@@ -472,7 +519,7 @@ impl Node {
             room_creator: String::new(),
             reply_to,
         });
-        Ok(msg_id)
+        Ok((msg_id, queued))
     }
 
     /// Kirim pesan ke grup. `members` harus memuat id diri sendiri.
@@ -521,7 +568,7 @@ impl Node {
         reply_to: Option<ReplyRef>,
     ) -> Result<(String, String)> {
         let room = room_id.to_string();
-        let (msg_id, ts) = self.dispatch_named(
+        let (msg_id, ts, _queued) = self.dispatch_named(
             members.to_vec(),
             room.clone(),
             body,
@@ -998,11 +1045,13 @@ impl Node {
         body: &str,
         members: Option<Vec<String>>,
         reply_to: Option<ReplyRef>,
-    ) -> Result<(String, u64)> {
+    ) -> Result<(String, u64, bool)> {
         self.dispatch_named(targets, to_field, body, members, "", "", reply_to, false)
     }
 
     /// Sama seperti `dispatch`, tapi menyertakan nama grup di frame.
+    /// Mengembalikan `(msg_id, ts, queued)` — `queued` true kalau pesan disimpan
+    /// di outbox karena peer DM sedang offline.
     fn dispatch_named(
         &self,
         targets: Vec<String>,
@@ -1013,7 +1062,7 @@ impl Node {
         room_creator: &str,
         reply_to: Option<ReplyRef>,
         allow_empty: bool,
-    ) -> Result<(String, u64)> {
+    ) -> Result<(String, u64, bool)> {
         let msg_id = new_msg_id();
         let ts = now_ms();
         let frame = Frame::Text {
@@ -1028,25 +1077,129 @@ impl Node {
             room_creator: room_creator.to_string(),
             reply_to,
         };
-        let senders: Vec<mpsc::Sender<Frame>> = {
+        let broadcast = targets.len() == 1 && targets[0] == BROADCAST;
+        let (senders, offline): (Vec<mpsc::Sender<Frame>>, Vec<String>) = {
             let conns = self.0.conns.lock().unwrap();
-            if targets.len() == 1 && targets[0] == BROADCAST {
-                conns.values().cloned().collect()
+            if broadcast {
+                (conns.values().cloned().collect(), Vec::new())
             } else {
-                targets
-                    .iter()
-                    .filter(|t| *t != &self.0.id)
-                    .filter_map(|t| conns.get(t).cloned())
-                    .collect()
+                let mut senders = Vec::new();
+                let mut offline = Vec::new();
+                for t in targets.iter().filter(|t| *t != &self.0.id) {
+                    match conns.get(t) {
+                        Some(tx) => senders.push(tx.clone()),
+                        None => offline.push(t.clone()),
+                    }
+                }
+                (senders, offline)
             }
         };
+        // DM ke satu peer yang belum terhubung: simpan di outbox, dikirim
+        // otomatis begitu peer muncul (flush_outbox). Grup/broadcast tetap
+        // best-effort seperti sebelumnya.
+        if !broadcast && targets.len() == 1 && senders.is_empty() && !offline.is_empty() {
+            self.queue_outgoing(&offline[0], frame);
+            return Ok((msg_id, ts, true));
+        }
         if senders.is_empty() && !allow_empty {
             bail!("belum ada koneksi ke tujuan — peer belum ketemu atau belum connect");
         }
         for tx in senders {
             let _ = tx.try_send(frame.clone());
         }
-        Ok((msg_id, ts))
+        Ok((msg_id, ts, false))
+    }
+
+    /// Simpan pesan ke outbox in-memory + `outbox.json`.
+    fn queue_outgoing(&self, peer: &str, frame: Frame) {
+        let entry = Outbox {
+            peer: peer.to_string(),
+            frame,
+        };
+        let mut q = self.0.outbox.lock().unwrap();
+        q.push(entry);
+        let overflow = q.len().saturating_sub(MAX_OUTBOX);
+        if overflow > 0 {
+            q.drain(..overflow);
+        }
+        save_outbox(&self.0.data_dir, &q);
+    }
+
+    /// Kirim semua pesan tertunda untuk satu peer yang baru saja terhubung.
+    /// Gagal kirim satu pun dikembalikan ke outbox (dicoba lagi nanti).
+    pub fn flush_outbox(&self, peer: &str) {
+        let pending = {
+            let mut q = self.0.outbox.lock().unwrap();
+            let (mine, rest): (Vec<Outbox>, Vec<Outbox>) =
+                q.drain(..).partition(|e| e.peer == peer);
+            *q = rest;
+            mine
+        };
+        if pending.is_empty() {
+            return;
+        }
+        let tx = self.0.conns.lock().unwrap().get(peer).cloned();
+        let mut retry: Vec<Outbox> = Vec::new();
+        match tx {
+            Some(tx) => {
+                for e in pending {
+                    if tx.try_send(e.frame.clone()).is_err() {
+                        retry.push(e);
+                    }
+                }
+            }
+            None => retry = pending,
+        }
+        if !retry.is_empty() {
+            let mut q = self.0.outbox.lock().unwrap();
+            q.extend(retry);
+            save_outbox(&self.0.data_dir, &q);
+        }
+    }
+
+    /// Jumlah pesan tertunda untuk satu peer (dipakai tes & status UI).
+    pub fn outbox_len(&self, peer: &str) -> usize {
+        self.0
+            .outbox
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.peer == peer)
+            .count()
+    }
+
+    /// Id pesan yang masih menunggu peer online (frame-nya ada di outbox).
+    pub fn queued_msg_ids(&self) -> HashSet<String> {
+        self.0
+            .outbox
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match &e.frame {
+                Frame::Text { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Tandai pesan yang masih antre di outbox. Dipakai saat pesan dibaca dari
+    /// penyimpanan, supaya status "menunggu user online" tidak berubah jadi
+    /// "terkirim" hanya karena thread-nya ditutup lalu dibuka lagi.
+    pub fn mark_queued(&self, msgs: &mut [crate::store::StoredMessage]) {
+        let pending = self.queued_msg_ids();
+        if pending.is_empty() {
+            return;
+        }
+        for m in msgs.iter_mut() {
+            if pending.contains(&m.id) {
+                m.queued = true;
+            }
+        }
+    }
+
+    /// Folder data node — di sinalah `outbox.json` disimpan.
+    pub fn data_dir(&self) -> &Path {
+        &self.0.data_dir
     }
 
     /// Ubah nama tampilan dan/atau avatar, simpan, lalu beri tahu semua peer.
@@ -1418,6 +1571,8 @@ impl Node {
         }
         self.0.connecting.lock().unwrap().remove(&pid);
         self.emit(Event::PeerConnected(pid.clone()));
+        // Peer ini baru online — titipan pesan yang menunggu langsung dikirim.
+        self.flush_outbox(&pid);
 
         // `wr` (WriteHalf) dipindah ke task penulis; `rd` tetap di sini.
         let writer = tokio::spawn(async move {

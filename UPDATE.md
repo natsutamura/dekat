@@ -14,7 +14,20 @@ Panduan pengguna ada di [README.md](README.md).
 
 ## Changelog
 
-### v0.4.0 (belum dirilis)
+### v0.4.1
+
+- **Layar panggilan masuk penuh** — saat ada panggilan (DM atau grup), Dekat muncul di
+  paling atas dengan panel yang memenuhi app: avatar pemanggil, nama, dan tombol
+  **Tolak** & **Terima**. Ikon telepon minimalis satu gagang, diputar untuk Tolak.
+- **Status "Jangan Ganggu" sunyi** — tanpa popup, toast, atau kedip taskbar; pesan tetap
+  masuk dan unread tetap bertambah. Panggilan tetap berdering di app.
+- **Notifikasi tidak dobel** — hanya popup Dekat di pojok kanan bawah; toast Windows
+  untuk pesan dan panggilan dihapus.
+- **Update membuka ulang app** dan panel "Yang baru" tetap seperti v0.4.0.
+- Perbaikan: status antrean tetap "Menunggu user online" saat thread dibuka ulang
+  (ikon jam menggantikan ⌛), nama pengirim di reply kontras di tema gelap + aksen hitam.
+
+### v0.4.0
 
 - **Hapus untuk semua** — pengirim bisa menghapus pesan di semua perangkat (frame `DeleteMessage`).
   "Hapus untuk saya" tetap ada.
@@ -24,6 +37,14 @@ Panduan pengguna ada di [README.md](README.md).
 - **Window lebih kecil saat dibuka** — 820×560 (min 640×420).
 - **Sidebar bisa digeser** — tarik tepi kanan sidebar atau atur di Pengaturan → Tampilan.
 - **Pengaturan bertab** — Profil, Umum, Tampilan, Tentang; dialog lebih lebar.
+- **Antrean chat ke peer offline** — DM ke kontak yang sedang offline tidak lagi gagal: pesan
+  disimpan di outbox (`outbox.json`, tahan app ditutup) dan terkirim otomatis begitu peer online.
+  Selama menunggu, status pesan "Menunggu user online", berganti "Terkirim" saat ACK masuk.
+- **Update langsung membuka ulang app** — setelah installer selesai, Dekat dijalankan lagi otomatis
+  (skrip PowerShell menunggu installer selesai dan file exe tidak lagi terkunci), tidak perlu diklik manual.
+- **Changelog di dalam app** — panel "Yang baru" muncul sekali di start pertama setelah update (bisa
+  ditutup), dan daftar lengkap tiap versi ada di Pengaturan → Tentang, jadi tidak perlu buka GitHub.
+  Sumbernya `apps/desktop/ui/changelog.js`.
 - **Bubble iMessage** — tangkai membulat lembut di pojok bawah pesan terakhir, kiri dan kanan.
 - **Animasi** — pesan masuk, reaction, dan tanda dibaca.
 - **Lightbox gambar** — zoom (wheel/tombol/double-click) dan geser (drag).
