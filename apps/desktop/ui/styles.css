@@ -6,6 +6,7 @@
   --text:#000; --text-2:#8e8e93; --border:#e0e0e2; --accent:#0a84ff; --icon-accent:#0a84ff;
   --hover:#e5e5e7; --input-bg:#f4f4f5; --shadow:0 12px 34px rgba(0,0,0,.16);
   --online:#34c759; --idle:#ff9f0a; --dnd:#ff3b30; --offline:#8e8e93;
+  --lock-bg:#f4f4f5; --lock-card:#fff;
   --sidebar-w:300px; --radius:18px; --scale:1;
 }
 :root[data-theme="dark"]{
@@ -13,6 +14,7 @@
   --bg-bubble-in:#3a3a3c; --fg-bubble-in:#fff;
   --text:#f5f5f7; --text-2:#98989d; --border:#3a3a3c;
   --hover:#313134; --input-bg:#2c2c2e; --shadow:0 12px 34px rgba(0,0,0,.5);
+  --lock-bg:#161618; --lock-card:#1e1e1e;
 }
 *{box-sizing:border-box;margin:0;padding:0}
 [hidden]{display:none !important}
@@ -74,7 +76,11 @@ body.resizing iframe,body.resizing .messages{pointer-events:none}
         font-size:15px;font-weight:600;color:#fff;background:linear-gradient(160deg,#7d8bff,#4f5bd5);letter-spacing:.3px}
 .avatar.sm{width:30px;height:30px;font-size:13px}
 .avatar.me{background:linear-gradient(160deg,#0a84ff,#5e5ce6)}
-.avatar.grp{border-radius:14px;background:linear-gradient(160deg,#30d158,#0aa2c0)}
+.avatar.grp{border-radius:50%;background:linear-gradient(160deg,#30d158,#0aa2c0)}
+/* Peer offline: foto/nama kembali ke versi cache, jadi avatar-nya diburamkan
+   abu-abu sebagai tanda user tersebut sedang tidak terhubung. */
+.avatar.off{filter:grayscale(1);opacity:.62}
+.avatar.off img{filter:grayscale(1)}
 .thread.active .avatar{box-shadow:0 0 0 2px rgba(255,255,255,.55)}
 .dot{position:absolute;right:-1px;bottom:-1px;width:11px;height:11px;border-radius:50%;
      border:2px solid var(--bg-sidebar);padding:0;margin:0;cursor:pointer;display:block}
@@ -90,6 +96,16 @@ body.resizing iframe,body.resizing .messages{pointer-events:none}
         border-radius:9px;display:grid;place-items:center;padding:0 5px;flex:0 0 auto}
 .unread.dot-only{width:10px;min-width:10px;height:10px;padding:0;border-radius:50%}
 .list-empty{font-size:12px;color:var(--text-2);padding:6px 14px 10px}
+/* seksi Disematkan / Diarsipkan di sidebar */
+.list-sep{display:flex;align-items:center;gap:6px;padding:10px 14px 4px;font-size:11px;
+          font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--text-2)}
+.list-sep.arch{cursor:pointer;user-select:none;border-radius:8px;margin:4px 6px 0;padding:7px 8px}
+.list-sep.arch:hover,.list-sep.arch:focus-visible{background:var(--hover)}
+.list-sep .sep-label{flex:1;display:flex;align-items:center;gap:6px}
+.sep-count{background:var(--accent);color:#fff;font-size:10.5px;border-radius:8px;padding:1px 5px;letter-spacing:0}
+.sep-caret{font-size:10px}
+.pin-ico{width:11px;height:11px;margin-left:5px;flex:0 0 auto;fill:currentColor;opacity:.75}
+.tname.pinned{display:flex;align-items:center;gap:2px}
 
 /* ---------------- panel ---------------- */
 .panel{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--bg-window)}
@@ -100,6 +116,7 @@ body.resizing iframe,body.resizing .messages{pointer-events:none}
 .head-status{font-size:11.5px;color:var(--text-2);display:flex;align-items:center;gap:5px;margin-top:1px}
 .head-status .sq{width:7px;height:7px;border-radius:50%;background:var(--online)}
 .head-status.typing{color:var(--accent)}
+.head-status .head-song{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:34ch;min-width:0;color:var(--accent)}
 
 .messages{flex:1;overflow-y:auto;overflow-x:hidden;padding:16px 18px 8px;display:flex;flex-direction:column;
           gap:2px;font-size:calc(14px * var(--scale))}
@@ -245,6 +262,15 @@ body.resizing iframe,body.resizing .messages{pointer-events:none}
 .toast .t-body{font-size:12px;color:var(--text-2);margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @keyframes toast-in{from{transform:translateY(6px);opacity:0}to{transform:none;opacity:1}}
 
+/* Kartu update: tetap di pojok kanan bawah sampai diunduh atau ditutup. */
+.toast.update-card{flex-direction:column;gap:8px;align-items:stretch;max-width:340px}
+.toast.update-card .ub-actions{display:flex;align-items:center;gap:6px}
+.toast.update-card .ub-actions .btn{flex:1}
+.ub-close{width:26px;height:26px;flex:0 0 auto;border:0;border-radius:7px;background:transparent;
+          color:var(--text-2);font:inherit;font-size:13px;line-height:1;cursor:pointer;display:grid;place-items:center}
+.ub-close:hover{background:var(--hover);color:var(--text)}
+.ub-close:focus-visible,.toast.update-card .btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
 .modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:70;display:grid;place-items:center}
 .modal{background:var(--bg-window);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);
        width:420px;max-width:92vw;max-height:84vh;overflow:auto;padding:16px}
@@ -297,6 +323,7 @@ body.resizing iframe,body.resizing .messages{pointer-events:none}
 .avatar img{width:100%;height:100%;object-fit:cover;display:block;border-radius:inherit}
 .avatar.has-photo{background:none !important}
 .avatar.big{width:64px;height:64px;font-size:22px;border-radius:18px}
+.avatar.big.grp{border-radius:50%}
 .profile-edit{display:flex;gap:14px;align-items:flex-start;margin:10px 0 4px}
 .profile-fields{flex:1;display:flex;flex-direction:column;gap:8px;min-width:0}
 .field{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--text-2)}
@@ -309,9 +336,9 @@ body.resizing iframe,body.resizing .messages{pointer-events:none}
 /* ---------------- file card ---------------- */
 /* Ukuran gambar memakai `em` supaya ikut zoom teks chat - sebelumnya memakai
    px*scale sehingga gambar terlihat jauh lebih besar daripada teksnya. */
-.img-card{max-width:min(100%,23em);cursor:zoom-in;border-radius:var(--radius);overflow:hidden;
+.img-card{max-width:min(100%,16em);cursor:zoom-in;border-radius:var(--radius);overflow:hidden;
           background:var(--input-bg)}
-.chat-img{display:block;max-width:100%;max-height:min(60vh,24em);width:auto;height:auto;object-fit:cover}
+.chat-img{display:block;max-width:100%;max-height:min(42vh,17em);width:auto;height:auto;object-fit:cover}
 .img-card:hover .chat-img{filter:brightness(.96)}
 .img-loading{padding:18px 22px;font-size:12px;color:var(--text-2);text-align:center}
 .file-card{display:flex;align-items:center;gap:10px;background:var(--bg-bubble-in);color:var(--fg-bubble-in);
@@ -454,3 +481,113 @@ body.resizing iframe,body.resizing .messages{pointer-events:none}
 .changelog-empty{font-size:12.5px;color:var(--text-2)}
 
 
+/* Tombstone "Pesan ini dihapus": placeholder tanpa isi. */
+/* Label "Diteruskan" di atas isi pesan yang diteruskan. */
+.fwd-tag{display:flex;align-items:center;gap:4px;margin:0 3px 3px;font-size:11.5px;
+  font-style:italic;color:var(--text-2);line-height:1.2}
+.row.me .fwd-tag{justify-content:flex-end}
+.fwd-ico{width:11px;height:11px;flex:0 0 auto;stroke:currentColor;stroke-width:2;
+  fill:none;stroke-linecap:round;stroke-linejoin:round;opacity:.85;margin-top:-1px}
+
+/* Tombstone (pesan dihapus): abu-abu yang sama untuk pengirim & penerima di
+   kedua tema. Selektor sengaja menimpa `.row.me .bubble` (aksen) tanpa
+   !important, dan ikon ⊘ diberi jarak tetap ke teks. */
+.row .bubble.tombstone,
+.row.me .bubble.tombstone,
+.row:not(.me) .bubble.tombstone{
+  display:inline-flex;align-items:center;gap:8px;
+  padding:.42em .8em .42em .68em;border:0;
+  background:var(--bg-bubble-in);color:var(--text-2);
+  font-style:italic;font-size:12.8px;line-height:1.25;letter-spacing:.1px;
+  cursor:default}
+.tomb-ico{width:12px;height:12px;flex:0 0 auto;margin-right:1px;
+  stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;
+  stroke-linejoin:round;opacity:.7}
+/* Profil user lain (klik avatar/nama di header, anggota grup, info chat). */
+.avatar.xl{width:84px;height:84px;font-size:30px;font-weight:600;color:#fff;
+  box-shadow:0 6px 18px rgba(0,0,0,.18)}
+.avatar.xs{width:26px;height:26px;font-size:11px}
+.avatar.has-photo img{width:100%;height:100%;object-fit:cover;border-radius:50%}
+.pp-head{display:flex;align-items:center;gap:16px;margin:2px 0 14px}
+.pp-name{margin:0 0 4px;font-size:19px;letter-spacing:-.2px}
+.pp-status{display:flex;align-items:center;gap:6px;color:var(--text-2);font-size:12.5px}
+.pp-status .sq{width:7px;height:7px;border-radius:50%;flex:none}
+.pp-status-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:250px}
+.pp-song{display:flex;align-items:center;gap:12px;padding:10px 12px;margin:0 0 12px;
+  border:1px solid var(--border);border-radius:12px;background:var(--hover)}
+.pp-art{width:46px;height:46px;border-radius:9px;flex:none;overflow:hidden;
+  display:flex;align-items:center;justify-content:center;
+  background:var(--input-bg);color:var(--text-2)}
+.pp-art.has-art{background:transparent}
+.pp-art img{width:100%;height:100%;object-fit:cover;display:block}
+.pp-song-meta{display:flex;flex-direction:column;gap:1px;min-width:0}
+.pp-song-kicker{font-size:10.5px;text-transform:uppercase;letter-spacing:.6px;
+  color:var(--accent);font-weight:600}
+.pp-song-title{font-size:13.5px;font-weight:600;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.pp-song-artist{font-size:12px;color:var(--text-2);overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.mono{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+  font-size:12px}
+.grp-members{display:flex;flex-direction:column;gap:2px;margin:6px 0 10px;
+  max-height:240px;overflow-y:auto}
+.grp-member{display:flex;align-items:center;gap:9px;width:100%;padding:7px 8px;border:0;
+  border-radius:10px;background:transparent;color:var(--text);font:inherit;font-size:13.5px;
+  cursor:pointer;text-align:left;min-height:40px}
+.grp-member:hover{background:var(--hover)}
+.grp-member:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.grp-member .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.grp-member .hint{color:var(--text-2);font-size:11.5px}
+/* PIN lock: layar kunci menutupi seluruh app sampai PIN benar. */
+body.locked{overflow:hidden}
+.pin-lock{position:fixed;inset:0;z-index:9000;display:grid;place-items:center;
+  background:var(--lock-bg);padding:24px}
+.pin-lock.out{animation:pinOut .22s ease-in forwards}
+@keyframes pinOut{to{opacity:0;transform:scale(.98)}}
+@keyframes pinShake{10%,90%{transform:translateX(-3px)}30%,70%{transform:translateX(3px)}
+  50%{transform:translateX(-5px)}}
+.pin-lock.shake .pin-card{animation:pinShake .4s}
+.pin-card{width:min(340px,100%);display:flex;flex-direction:column;align-items:center;
+  gap:16px;padding:28px 22px 24px;border-radius:var(--radius,18px);background:var(--lock-card);
+  border:1px solid var(--border);
+  box-shadow:var(--shadow)}
+.pin-logo{font-size:22px;font-weight:700;letter-spacing:-.3px;color:var(--text)}
+.pin-sub{font-size:13px;color:var(--text-2);min-height:18px;text-align:center}
+.pin-sub.err{color:var(--dnd)}
+.pin-dots{display:flex;gap:12px;height:16px;align-items:center}
+.pin-dot{width:11px;height:11px;border-radius:50%;border:1.5px solid var(--text-2);
+  transition:background .16s ease,transform .16s ease}
+.pin-dot.on{background:var(--accent);border-color:var(--accent);transform:scale(1.12)}
+.pin-pad{display:grid;grid-template-columns:repeat(3,76px);gap:12px;justify-items:center}
+.pin-key{width:76px;height:56px;border-radius:14px;border:0;background:var(--input-bg);
+  color:var(--text);font:inherit;font-size:20px;font-weight:500;cursor:pointer;
+  transition:background .12s ease,transform .12s ease}
+.pin-key:hover{background:var(--hover)}
+.pin-key:active{transform:scale(.96)}
+.pin-key:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.pin-key.ghost{background:transparent;color:var(--text-2);font-size:17px}
+.pin-key.ghost:hover{background:var(--hover)}
+.pin-forgot{background:transparent;border:0;color:var(--text);font:inherit;font-size:12.5px;
+  padding:6px 10px;border-radius:8px;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.pin-forgot:hover{color:var(--text);background:var(--hover)}
+.pin-forgot:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.pin-help{position:absolute;inset:0;z-index:2;display:grid;place-items:center;
+  background:var(--lock-bg);padding:24px}
+.pin-help[hidden]{display:none}
+.pin-help-card{width:min(360px,100%);display:flex;flex-direction:column;gap:10px;
+  padding:20px;border-radius:var(--radius,18px);background:var(--lock-card);
+  border:1px solid var(--border);box-shadow:var(--shadow)}
+.pin-help-card h3{font-size:15px;color:var(--text)}
+.pin-help-card p{font-size:12.5px;line-height:1.5;color:var(--text)}
+.pin-help-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:2px}
+.pin-help-note{font-size:12.5px;line-height:1.45;color:var(--text);font-weight:600}
+.pin-help-note[hidden]{display:none}
+.pin-row{display:flex;gap:8px;margin:8px 0 4px;flex-wrap:wrap}
+.pin-row input{flex:1;min-width:110px;padding:9px 11px;border-radius:10px;border:1px solid var(--border);
+  background:var(--input-bg);color:var(--text);font:inherit;font-size:14px;letter-spacing:.28em}
+.pin-row input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+@media (prefers-reduced-motion: reduce){
+  .pin-lock.out{animation:none;opacity:0}
+  .pin-lock.shake .pin-card{animation:none}
+  .pin-key,.pin-dot{transition:none}
+}

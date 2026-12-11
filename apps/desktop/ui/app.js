@@ -4,6 +4,10 @@ const invoke = T.core ? T.core.invoke : async () => { throw new Error("Tauri API
 const listen = T.event ? T.event.listen : async () => () => {};
 
 const $ = (id) => document.getElementById(id);
+// Dialog pemilih file sedang terbuka: menahan klik ganda pada tombol + walau
+// refresh latar menulis ulang atribut disabled tombol.
+let filePickerBusy = false;
+const setAttachDisabled = (d) => { $("btn-attach").disabled = d || filePickerBusy; };
 const S = {
   me: null,
   threads: [],
@@ -29,6 +33,8 @@ const S = {
   seen: new Set(),
   filter: "",
   drafts: new Map(),
+  // Seksi "Diarsipkan" di sidebar: tertutup secara default, diingat per sesi.
+  showArchived: false,
 };
 
 /* ---------------- i18n ---------------- */
@@ -50,8 +56,9 @@ const I18N = {
     "empty.peers.all": "Semua peer sudah ada di percakapan",
     "empty.peers.search": "Mencari peer di jaringan…",
     "status.online": "Online",
-    "status.idle": "Idle",
+    "status.idle": "Diam",
     "status.dnd": "Jangan Ganggu",
+    "status.listening": "Mendengarkan {song}",
     "status.offline": "Offline",
     "chat.placeholder": "Pesan ke {name}",
     "chat.placeholder.blocked": "Kontak diblokir — buka blokir untuk chat",
@@ -68,6 +75,14 @@ const I18N = {
     "chat.blocked": "Diblokir",
     "msg.reply": "Balas",
     "msg.copy": "Salin teks",
+    "msg.forward": "Teruskan",
+    "msg.forwardTo": "Teruskan ke",
+    "msg.forwardHint": "Pilih chat atau grup yang jadi tujuan.",
+    "msg.forwardEmpty": "Belum ada chat lain untuk tujuan.",
+    "msg.forwarded": "Diteruskan",
+    "msg.forwardedToast": "Pesan diteruskan",
+    "msg.forwardFail": "Gagal meneruskan pesan",
+    "thread.group": "Grup",
     "msg.deleteMe": "Hapus untuk saya",
     "msg.deleteAll": "Hapus untuk semua",
     "msg.sent": "Terkirim",
@@ -77,6 +92,7 @@ const I18N = {
     "msg.deletedMe": "Dihapus untuk saya",
     "msg.deletedMe.sub": "Riwayat di perangkat lain tetap ada",
     "msg.deletedAll": "Pesan dihapus untuk semua",
+    "msg.tombstone": "Pesan ini dihapus",
     "msg.notFound": "Pesan tidak ditemukan",
     "msg.maybeDeleted": "Mungkin sudah dihapus",
     "msg.failDelete": "Gagal hapus pesan",
@@ -86,6 +102,16 @@ const I18N = {
     "msg.addReaction": "Beri reaksi",
     "menu.read": "Tandai sudah dibaca",
     "menu.unread": "Tandai belum dibaca",
+    "menu.pin": "Sematkan chat",
+    "menu.unpin": "Lepas sematan",
+    "menu.archive": "Arsipkan chat",
+    "menu.unarchive": "Keluarkan dari arsip",
+    "side.archived": "Diarsipkan",
+    "toast.pinned": "Chat disematkan",
+    "toast.unpinned": "Sematan dilepas",
+    "toast.archived": "Chat diarsipkan",
+    "toast.unarchived": "Chat dikembalikan",
+    "toast.actionFail": "Gagal mengubah chat",
     "menu.block": "Blokir kontak",
     "menu.unblock": "Buka blokir",
     "menu.deleteChat": "Hapus percakapan…",
@@ -120,8 +146,27 @@ const I18N = {
     "settings.title": "Pengaturan",
     "settings.profile": "Profil",
     "settings.general": "Umum",
+    "settings.security": "Keamanan",
     "settings.appearance": "Tampilan",
+    "settings.beta": "Beta Testing",
     "settings.about": "Tentang",
+    "settings.instance": "Instance",
+    "settings.instanceHint": "Tambah instance untuk A/B test di PC ini (maks {max}). Instance tes punya profil sendiri (Test 2, Test 3, …).",
+    "settings.instanceOnlyMain": "Instance tes — jumlah instance diatur dari instance utama.",
+    "settings.instanceAdded": "Instance ditambah",
+    "settings.instanceClosed": "Instance ditutup",
+    "settings.instanceFail": "Gagal atur instance",
+    "settings.totalInstance": "{n} instance aktif",
+    "settings.lock": "Kunci Aplikasi",
+    "settings.lockPin": "Kunci app dengan PIN",
+    "settings.lockHint": "Saat aktif, app meminta PIN 4–6 digit saat dibuka, setelah ditutup (tombol X), atau lewat tombol Kunci Sekarang.",
+    "settings.lockIdle": "Kunci otomatis saat diam",
+    "settings.lockIdleHint": "App terkunci otomatis setelah tidak ada aktivitas selama durasi yang dipilih. Pilih Mati untuk menonaktifkan.",
+    "settings.lockIdleOff": "Mati",
+    "settings.lockIdleMin": "{m} menit",
+    "settings.lockNow": "Kunci Sekarang",
+    "settings.lockNowHint": "Kunci app sekarang juga, tanpa menunggu ditutup atau diam.",
+    "settings.lockNeedPin": "Pasang PIN dulu untuk bisa mengunci app.",
     "settings.name": "Nama tampilan",
     "settings.nameHint": "Nama ini yang dilihat peer lain — bukan nama PC.",
     "settings.photo": "Pilih foto…",
@@ -132,12 +177,32 @@ const I18N = {
     "settings.fail": "Gagal: {e}",
     "settings.language": "Bahasa",
     "settings.startup": "Jalankan saat login",
-    "settings.startupHint": "Dekat otomatis terbuka saat Windows/Linux menyala.",
+    "settings.startupHint": "Dekat otomatis jalan saat Windows/Linux menyala, mulai tersembunyi di tray.",
+    "settings.notif": "Notifikasi",
+    "settings.notifPopup": "Popup notifikasi",
+    "settings.notifPopupHint": "Tampilkan popup pesan dan panggilan masuk. Bisa dimatikan tanpa memakai status Jangan Ganggu.",
     "settings.files": "File masuk",
     "settings.filesOpen": "Buka folder…",
     "settings.pairing": "Pairing",
     "settings.pairingBtn": "Tambah peer lewat QR…",
     "settings.theme": "Tema",
+    "settings.lock": "Kunci aplikasi",
+    "settings.lockPin": "PIN 4–6 angka",
+    "settings.lockHint": "Minta PIN setiap kali Dekat dibuka.",
+    "settings.pinNew": "PIN baru (4–6 angka)",
+    "settings.pinCurrent": "PIN lama",
+    "settings.pinOn": "PIN aktif. Dekat akan meminta PIN saat dibuka.",
+    "settings.pinOff": "PIN dimatikan.",
+    "lock.enter": "Masukkan PIN",
+    "lock.wrong": "PIN salah, coba lagi",
+    "lock.short": "PIN minimal 4 angka",
+    "lock.del": "Hapus",
+    "lock.forgot": "Lupa PIN?",
+    "lock.forgotTitle": "Lupa PIN?",
+    "lock.forgotBody": "PIN disimpan hanya di perangkat ini dan tidak bisa dipulihkan. Satu-satunya cara masuk lagi adalah mencopot Dekat lalu menghapus datanya — riwayat chat dan file di perangkat ini ikut hilang.",
+    "lock.forgotData": "Buka folder data",
+    "lock.forgotUninstall": "Copot Dekat",
+    "lock.forgotFail": "Tidak bisa membuka halaman itu. Copot Dekat lewat Pengaturan Windows → Aplikasi.",
     "settings.accent": "Aksen warna",
     "settings.radius": "Sudut bubble",
     "settings.scale": "Zoom teks chat",
@@ -148,6 +213,11 @@ const I18N = {
     "settings.checkHint": "Periksa rilis baru langsung dari GitHub.",
     "settings.upToDate": "Sudah versi terbaru (v{v}).",
     "settings.updateAvailable": "Versi {v} tersedia.",
+    "update.cardTitle": "Dekat {v} tersedia",
+    "update.cardBody": "Versi baru sudah dirilis di GitHub.",
+    "update.download": "Unduh {v}",
+    "update.installing": "Mengunduh update…",
+    "update.dismiss": "Tutup",
     "settings.download": "Unduh & pasang {v}",
     "settings.downloading": "Mengunduh…",
     "settings.downloadingHint": "Mengunduh installer {v}…",
@@ -214,8 +284,6 @@ const I18N = {
     "call.noneHint": "Peer harus online untuk dipanggil",
     "file.sendFail": "Gagal kirim file",
     "file.dropHint": "Jatuhkan file setelah membuka percakapan",
-    "file.dmOnly": "Belum bisa",
-    "file.dmOnlyHint": "Kirim file untuk sementara hanya di chat pribadi",
     "file.failed": "Transfer gagal",
     "file.notReady": "File belum siap",
     "file.notReadyHint": "Masih menunggu pengiriman selesai",
@@ -228,6 +296,13 @@ const I18N = {
     "info.id": "Id",
     "info.members": "Anggota",
     "info.hint": "Zoom: Ctrl + scroll / Ctrl +/-. Window bisa di-resize.",
+    "pp.device": "Perangkat",
+    "pp.fp": "Fingerprint",
+    "pp.addr": "Alamat",
+    "pp.offline": "User ini sedang offline. Profil lengkap muncul saat tersambung.",
+    "pp.message": "Kirim pesan",
+    "pp.call": "Panggil",
+    "pp.nowplaying": "Sedang diputar",
     "toast.startupOn": "Dekat akan terbuka otomatis saat login.",
     "toast.startupOff": "Autostart dimatikan.",
     "toast.startupFail": "Gagal atur autostart",
@@ -260,6 +335,7 @@ const I18N = {
     "empty.peers.search": "Looking for peers on the network…",
     "status.online": "Online",
     "status.idle": "Idle",
+    "status.listening": "Listening to {song}",
     "status.dnd": "Do Not Disturb",
     "status.offline": "Offline",
     "chat.placeholder": "Message {name}",
@@ -277,6 +353,14 @@ const I18N = {
     "chat.blocked": "Blocked",
     "msg.reply": "Reply",
     "msg.copy": "Copy text",
+    "msg.forward": "Forward",
+    "msg.forwardTo": "Forward to",
+    "msg.forwardHint": "Pick the chat or group to send it to.",
+    "msg.forwardEmpty": "No other chats to pick yet.",
+    "msg.forwarded": "Forwarded",
+    "msg.forwardedToast": "Message forwarded",
+    "msg.forwardFail": "Could not forward the message",
+    "thread.group": "Group",
     "msg.deleteMe": "Delete for me",
     "msg.deleteAll": "Delete for everyone",
     "msg.sent": "Sent",
@@ -286,6 +370,7 @@ const I18N = {
     "msg.deletedMe": "Deleted for me",
     "msg.deletedMe.sub": "History on other devices is unchanged",
     "msg.deletedAll": "Message deleted for everyone",
+    "msg.tombstone": "This message was deleted",
     "msg.notFound": "Message not found",
     "msg.maybeDeleted": "It may already be deleted",
     "msg.failDelete": "Failed to delete message",
@@ -295,6 +380,16 @@ const I18N = {
     "msg.addReaction": "Add reaction",
     "menu.read": "Mark as read",
     "menu.unread": "Mark as unread",
+    "menu.pin": "Pin chat",
+    "menu.unpin": "Unpin chat",
+    "menu.archive": "Archive chat",
+    "menu.unarchive": "Unarchive chat",
+    "side.archived": "Archived",
+    "toast.pinned": "Chat pinned",
+    "toast.unpinned": "Chat unpinned",
+    "toast.archived": "Chat archived",
+    "toast.unarchived": "Chat restored",
+    "toast.actionFail": "Could not change the chat",
     "menu.block": "Block contact",
     "menu.unblock": "Unblock",
     "menu.deleteChat": "Delete chat…",
@@ -329,8 +424,27 @@ const I18N = {
     "settings.title": "Settings",
     "settings.profile": "Profile",
     "settings.general": "General",
+    "settings.security": "Security",
     "settings.appearance": "Appearance",
+    "settings.beta": "Beta Testing",
     "settings.about": "About",
+    "settings.instance": "Instances",
+    "settings.instanceHint": "Add test instances for A/B testing on this PC (max {max}). Each test instance has its own profile (Test 2, Test 3, …).",
+    "settings.instanceOnlyMain": "Test instance — instance count is managed from the main instance.",
+    "settings.instanceAdded": "Instance added",
+    "settings.instanceClosed": "Instance closed",
+    "settings.instanceFail": "Failed to manage instance",
+    "settings.totalInstance": "{n} instances running",
+    "settings.lock": "App Lock",
+    "settings.lockPin": "Lock app with a PIN",
+    "settings.lockHint": "When on, the app asks for a 4–6 digit PIN when opened, after closing (the X button), or via Lock Now.",
+    "settings.lockIdle": "Auto-lock when idle",
+    "settings.lockIdleHint": "Locks the app automatically after no activity for the chosen duration. Pick Off to disable.",
+    "settings.lockIdleOff": "Off",
+    "settings.lockIdleMin": "{m} min",
+    "settings.lockNow": "Lock Now",
+    "settings.lockNowHint": "Lock the app right away, without waiting for it to be closed or idle.",
+    "settings.lockNeedPin": "Set a PIN first to be able to lock the app.",
     "settings.name": "Display name",
     "settings.nameHint": "This is the name other peers see — not your PC name.",
     "settings.photo": "Choose photo…",
@@ -341,12 +455,32 @@ const I18N = {
     "settings.fail": "Failed: {e}",
     "settings.language": "Language",
     "settings.startup": "Launch at login",
-    "settings.startupHint": "Dekat opens automatically when Windows/Linux starts.",
+    "settings.startupHint": "Dekat starts with Windows/Linux and begins hidden in the tray.",
+    "settings.notif": "Notifications",
+    "settings.notifPopup": "Notification popups",
+    "settings.notifPopupHint": "Show popups for incoming messages and calls. Can be turned off without using Do Not Disturb.",
     "settings.files": "Incoming files",
     "settings.filesOpen": "Open folder…",
     "settings.pairing": "Pairing",
     "settings.pairingBtn": "Add peer via QR…",
     "settings.theme": "Theme",
+    "settings.lock": "App lock",
+    "settings.lockPin": "4–6 digit PIN",
+    "settings.lockHint": "Ask for a PIN every time Dekat opens.",
+    "settings.pinNew": "New PIN (4–6 digits)",
+    "settings.pinCurrent": "Current PIN",
+    "settings.pinOn": "PIN enabled. Dekat will ask for it on open.",
+    "settings.pinOff": "PIN disabled.",
+    "lock.enter": "Enter your PIN",
+    "lock.wrong": "Wrong PIN, try again",
+    "lock.short": "PIN needs at least 4 digits",
+    "lock.del": "Delete",
+    "lock.forgot": "Forgot PIN?",
+    "lock.forgotTitle": "Forgot PIN?",
+    "lock.forgotBody": "The PIN is stored only on this device and cannot be recovered. The only way back in is to uninstall Dekat and remove its data — chat history and files on this device will be lost.",
+    "lock.forgotData": "Open data folder",
+    "lock.forgotUninstall": "Uninstall Dekat",
+    "lock.forgotFail": "Could not open that page. Uninstall Dekat from Windows Settings → Apps.",
     "settings.accent": "Accent color",
     "settings.radius": "Bubble corners",
     "settings.scale": "Chat text zoom",
@@ -357,6 +491,11 @@ const I18N = {
     "settings.checkHint": "Look for new releases on GitHub.",
     "settings.upToDate": "You're on the latest version (v{v}).",
     "settings.updateAvailable": "Version {v} is available.",
+    "update.cardTitle": "Dekat {v} is available",
+    "update.cardBody": "A new version has been released on GitHub.",
+    "update.download": "Download {v}",
+    "update.installing": "Downloading update…",
+    "update.dismiss": "Dismiss",
     "settings.download": "Download & install {v}",
     "settings.downloading": "Downloading…",
     "settings.downloadingHint": "Downloading installer {v}…",
@@ -423,8 +562,6 @@ const I18N = {
     "call.noneHint": "Peers must be online to call",
     "file.sendFail": "Failed to send file",
     "file.dropHint": "Drop files after opening a chat",
-    "file.dmOnly": "Not yet",
-    "file.dmOnlyHint": "File sending currently works in private chats only",
     "file.failed": "Transfer failed",
     "file.notReady": "File not ready",
     "file.notReadyHint": "Still waiting for the transfer to finish",
@@ -437,6 +574,13 @@ const I18N = {
     "info.id": "Id",
     "info.members": "Members",
     "info.hint": "Zoom: Ctrl + scroll / Ctrl +/-. The window is resizable.",
+    "pp.device": "Device",
+    "pp.fp": "Fingerprint",
+    "pp.addr": "Address",
+    "pp.offline": "This user is offline. Full profile appears when connected.",
+    "pp.message": "Send message",
+    "pp.call": "Call",
+    "pp.nowplaying": "Now playing",
     "toast.startupOn": "Dekat will open automatically at login.",
     "toast.startupOff": "Autostart disabled.",
     "toast.startupFail": "Failed to set autostart",
@@ -559,47 +703,71 @@ function livePeerFor(thread) {
   if (!thread || thread.kind !== "dm") return null;
   return S.peers.find((p) => p.id === thread.id) || null;
 }
-function threadName(thread) {
-  const p = livePeerFor(thread);
-  return (p && p.name) || thread.name;
+/** Peer yang sedang terlihat di jaringan; `null` berarti offline / belum ketemu. */
+function livePeer(id) {
+  return S.peers.find((x) => x.id === id) || null;
 }
-/** Foto thread: avatar grup sendiri, atau avatar live peer untuk DM. */
+function peerOffline(id) {
+  const p = livePeer(id);
+  return !p || !p.online;
+}
+/**
+ * Nama thread. Untuk DM, nama peer yang live menang; kalau peer sedang offline
+ * dipakai nama terakhir yang tersimpan di cache supaya tidak balik ke nama PC.
+ */
+function threadName(thread) {
+  if (!thread) return "";
+  if (thread.kind !== "dm") return thread.name;
+  const p = livePeer(thread.id);
+  return (p && p.name) || peerNames[thread.id] || thread.name;
+}
+/** Foto thread: avatar grup sendiri, atau avatar terakhir peer untuk DM. */
 function threadPhoto(thread) {
   if (!thread) return null;
   if (thread.kind === "group") return thread.avatar || null;
-  const p = livePeerFor(thread);
-  return (p && p.avatar) || null;
+  return peerPhoto(thread.id);
 }
 
-// Foto peer disimpan di localStorage supaya avatar tetap tampil di riwayat
-// grup walau pengirimnya sedang offline (daftar peer hanya berisi yang online).
+// Nama dan foto peer disimpan di localStorage supaya profil terakhir tetap
+// tampil walau peer sedang offline (saat offline announce tidak membawa
+// avatar, dan nama thread DM di database masih nama PC saat pairing).
 const PEER_PHOTOS_KEY = "dekat.peerPhotos";
-let peerPhotos = (() => {
+const PEER_NAMES_KEY = "dekat.peerNames";
+function loadCache(key) {
   try {
-    const obj = JSON.parse(window.localStorage.getItem(PEER_PHOTOS_KEY) || "{}");
+    const obj = JSON.parse(window.localStorage.getItem(key) || "{}");
     return obj && typeof obj === "object" ? obj : {};
   } catch (_) {
     return {};
   }
-})();
+}
+let peerPhotos = loadCache(PEER_PHOTOS_KEY);
+let peerNames = loadCache(PEER_NAMES_KEY);
 
-function rememberPeerPhotos(list) {
-  let changed = false;
+function rememberPeerProfiles(list) {
+  let changedPhotos = false;
+  let changedNames = false;
   for (const p of list || []) {
-    if (p && p.id && typeof p.avatar === "string" && p.avatar && peerPhotos[p.id] !== p.avatar) {
+    if (!p || !p.id) continue;
+    if (typeof p.avatar === "string" && p.avatar && peerPhotos[p.id] !== p.avatar) {
       peerPhotos[p.id] = p.avatar;
-      changed = true;
+      changedPhotos = true;
+    }
+    const name = typeof p.name === "string" ? p.name.trim() : "";
+    if (name && peerNames[p.id] !== name) {
+      peerNames[p.id] = name;
+      changedNames = true;
     }
   }
-  if (!changed) return;
   try {
-    window.localStorage.setItem(PEER_PHOTOS_KEY, JSON.stringify(peerPhotos));
+    if (changedPhotos) window.localStorage.setItem(PEER_PHOTOS_KEY, JSON.stringify(peerPhotos));
+    if (changedNames) window.localStorage.setItem(PEER_NAMES_KEY, JSON.stringify(peerNames));
   } catch (_) {}
 }
 
 /** Foto pengirim: dari peer yang online, atau cache terakhir yang tersimpan. */
 function peerPhoto(id) {
-  const p = S.peers.find((x) => x.id === id);
+  const p = livePeer(id);
   if (p && p.avatar) return p.avatar;
   return peerPhotos[id] || null;
 }
@@ -614,7 +782,7 @@ function mergePeers(incoming) {
       avatar: p.avatar !== undefined ? p.avatar : (old.avatar || null),
     };
   });
-  rememberPeerPhotos(merged);
+  rememberPeerProfiles(merged);
   return merged;
 }
 
@@ -766,6 +934,83 @@ function threadPreview(thread) {
   return { text: thread.preview || tr("empty.nomsg"), typing: false };
 }
 
+/** Glyph pin untuk chat yang disematkan: pushpin solid satu warna, setelah nama. */
+function pinIcon() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 384 512");
+  svg.setAttribute("class", "pin-ico");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute(
+    "d",
+    "M298.028 214.267L285.793 96H328c13.255 0 24-10.745 24-24 0-13.255-10.745-24-24-24H56c-13.255 0-24 10.745-24 24 0 13.255 10.745 24 24 24h42.207L85.972 214.267C37.465 236.82 0 277.161 0 328c0 13.255 10.745 24 24 24h136v104.007l16 15.993 16-15.993V352h136c13.255 0 24-10.745 24-24-.001-50.839-37.466-91.18-85.972-113.733z",
+  );
+  svg.appendChild(path);
+  return svg;
+}
+
+/** Placeholder foto album di panel info user saat art belum/tidak ada. */
+const MUSIC_NOTE_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true" width="20" height="20" fill="currentColor"><path d="M9 18.5a2.5 2.5 0 1 1-1.5-2.29V6.2l10-2v10.1a2.5 2.5 0 1 1-1.5-2.29V7.3l-7 1.4v9.8z"/></svg>';
+
+/** Label pemisah seksi di sidebar (Disematkan / Diarsipkan). */
+function sideSep(label, cls) {
+  const li = h("li", "list-sep" + (cls ? " " + cls : ""));
+  if (label) li.appendChild(h("span", "sep-label", label));
+  return li;
+}
+
+/** Header "Diarsipkan" yang bisa dibuka-tutup, plus total unread di dalamnya. */
+function archivedHead(list) {
+  const open = S.showArchived || Boolean(S.filter);
+  const li = sideSep("", "arch" + (open ? " open" : ""));
+  const label = h("span", "sep-label", tr("side.archived"));
+  const unread = list.reduce((n, th) => n + Math.max(0, th.unread || 0), 0);
+  if (unread) label.appendChild(h("span", "sep-count", String(unread)));
+  li.appendChild(label);
+  li.appendChild(h("span", "sep-caret", open ? "▾" : "▸"));
+  li.setAttribute("role", "button");
+  li.tabIndex = 0;
+  const toggle = () => { S.showArchived = !S.showArchived; renderThreads(); };
+  li.onclick = toggle;
+  li.onkeydown = (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); }
+  };
+  return li;
+}
+
+function threadRow(th, ul) {
+  const isActive = th.id === S.active && !S.settings.home;
+  const li = h("li", "thread" + (isActive ? " active" : "") + (threadUnread(th) ? " has-unread" : ""));
+  li.dataset.id = th.id;
+  const name = threadName(th);
+  const locked = th.kind === "dm" && isBlocked(th.id);
+  const off = th.kind === "dm" && peerOffline(th.id);
+  const av = avatarEl(name, off ? "off" : "", th.kind === "group", threadPhoto(th));
+  const p = S.peers.find((x) => x.id === th.id);
+  const dot = th.kind === "dm" && p ? statusDot(p.status, p.online) : null;
+  li.appendChild(avatarWithDot(av, dot));
+
+  const main = h("div", "tmain");
+  const row = h("div", "trow");
+  const nameEl = h("span", "tname" + (th.pinned ? " pinned" : ""));
+  nameEl.appendChild(document.createTextNode(name + (locked ? " 🔒" : "")));
+  if (th.pinned) nameEl.appendChild(pinIcon());
+  row.appendChild(nameEl);
+  if (threadUnread(th)) {
+    const b = h("span", "unread" + (th.unread > 0 ? "" : " dot-only"), th.unread > 0 ? String(th.unread) : "");
+    row.appendChild(b);
+  }
+  row.appendChild(h("span", "time", fmtListTime(th.last_ts)));
+  main.appendChild(row);
+  const pv = threadPreview(th);
+  main.appendChild(h("div", "preview" + (pv.typing ? " typing" : ""), pv.text));
+  li.appendChild(main);
+  li.onclick = () => openThread(th.id);
+  li.oncontextmenu = (e) => { e.preventDefault(); showThreadMenu(e, th); };
+  ul.appendChild(li);
+}
+
 function renderThreads() {
   const ul = $("threads");
   ul.innerHTML = "";
@@ -775,32 +1020,16 @@ function renderThreads() {
     ul.appendChild(h("li", "list-empty", q ? tr("empty.search.none") : tr("empty.chats.none")));
     return;
   }
-  for (const th of list) {
-    const isActive = th.id === S.active && !S.settings.home;
-    const li = h("li", "thread" + (isActive ? " active" : "") + (threadUnread(th) ? " has-unread" : ""));
-    li.dataset.id = th.id;
-    const name = threadName(th);
-    const locked = th.kind === "dm" && isBlocked(th.id);
-    const av = avatarEl(name, "", th.kind === "group", threadPhoto(th));
-    const p = S.peers.find((x) => x.id === th.id);
-    const dot = th.kind === "dm" && p ? statusDot(p.status, p.online) : null;
-    li.appendChild(avatarWithDot(av, dot));
-
-    const main = h("div", "tmain");
-    const row = h("div", "trow");
-    row.appendChild(h("span", "tname", name + (locked ? " 🔒" : "")));
-    if (threadUnread(th)) {
-      const b = h("span", "unread" + (th.unread > 0 ? "" : " dot-only"), th.unread > 0 ? String(th.unread) : "");
-      row.appendChild(b);
-    }
-    row.appendChild(h("span", "time", fmtListTime(th.last_ts)));
-    main.appendChild(row);
-    const pv = threadPreview(th);
-    main.appendChild(h("div", "preview" + (pv.typing ? " typing" : ""), pv.text));
-    li.appendChild(main);
-    li.onclick = () => openThread(th.id);
-    li.oncontextmenu = (e) => { e.preventDefault(); showThreadMenu(e, th); };
-    ul.appendChild(li);
+  // Chat disematkan cukup naik ke urutan teratas (tanpa label seksi); arsip
+  // di bawah, tersembunyi sampai header "Diarsipkan" dibuka (atau saat cari).
+  const pinned = list.filter((th) => th.pinned && !th.archived);
+  const main = list.filter((th) => !th.pinned && !th.archived);
+  const archived = list.filter((th) => th.archived);
+  pinned.forEach((th) => threadRow(th, ul));
+  main.forEach((th) => threadRow(th, ul));
+  if (archived.length) {
+    ul.appendChild(archivedHead(archived));
+    if (S.showArchived || q) archived.forEach((th) => threadRow(th, ul));
   }
 }
 
@@ -817,7 +1046,7 @@ function renderPeers() {
   }
   for (const p of list) {
     const li = h("li", "thread peer-row");
-    const av = avatarEl(p.name, "", false, p.avatar || null);
+    const av = avatarEl(p.name, p.online ? "" : "off", false, p.avatar || null);
     li.appendChild(avatarWithDot(av, statusDot(p.status, p.online)));
     const main = h("div", "tmain");
     const row = h("div", "trow");
@@ -865,6 +1094,11 @@ function setView(home) {
   const callbar = document.querySelector(".callbar");
   if (home && callbar) callbar.hidden = true;
   if (home) {
+    // Setiap kali masuk Home, caption diundi lagi: 70% tagline biasa,
+    // 30% easter egg — jadi kalimat iseng tetap muncul sesekali.
+    rollTagline();
+    const desc = $("home-desc");
+    if (desc) desc.textContent = homeTagline();
     const v = $("home-version");
     if (v && !v.textContent) {
       invoke("app_version").then((ver) => { v.textContent = "v" + ver; }).catch(() => {});
@@ -881,15 +1115,29 @@ function renderHeader() {
     av.className = "avatar sm";
     av.textContent = "?";
     av.style.background = "";
+    av.onclick = null;
+    $("head-name").onclick = null;
     $("chatbar").hidden = true;
     return;
   }
   $("chatbar").hidden = false;
   const name = threadName(th);
   $("head-name").textContent = name;
+  // Klik avatar/nama di header membuka profil user (DM) atau info grup.
+  const openInfo = () => {
+    if (th.kind === "dm") {
+      const p = S.peers.find((x) => x.id === th.id);
+      window.peerProfileModal(th.id, p ? p.name : name, p);
+    } else {
+      window.threadInfoModal(th);
+    }
+  };
+  $("head-avatar").onclick = openInfo;
+  $("head-name").onclick = openInfo;
   const av = $("head-avatar");
   const photo = threadPhoto(th);
-  av.className = "avatar sm" + (th.kind === "group" ? " grp" : "");
+  const headOff = th.kind === "dm" && peerOffline(th.id);
+  av.className = "avatar sm" + (th.kind === "group" ? " grp" : "") + (headOff ? " off" : "");
   av.innerHTML = "";
   const hue = hueOf(name);
   av.style.background = `linear-gradient(160deg, hsl(${hue} 70% 62%), hsl(${(hue + 32) % 360} 68% 48%))`;
@@ -931,7 +1179,16 @@ function renderHeader() {
       const sq = h("span", "sq");
       sq.style.background = `var(--${dotStatus})`;
       st.appendChild(sq);
-      st.appendChild(h("span", "", statusLabel(p)));
+      const song = p.online ? p.listening : null;
+      if (song && song.title) {
+        // Dot status tetap (hijau/kuning/merah), teksnya lagu yang diputar.
+        const track = song.artist ? `${song.title} — ${song.artist}` : song.title;
+        const el = h("span", "head-song", tr("status.listening", { song: track }));
+        el.title = track;
+        st.appendChild(el);
+      } else {
+        st.appendChild(h("span", "", statusLabel(p)));
+      }
     } else {
       st.textContent = tr("status.offline");
     }
@@ -1049,6 +1306,11 @@ function openLightbox(src, name) {
   };
   const onUp = () => { dragging = false; box.classList.remove("panning"); };
 
+  // Klik kanan buka context menu dan mouseup-nya tidak sampai ke window —
+  // kalau panning diganggu tombol lain, kelas "panning" bisa nyangkut.
+  // Jadi hanya tombol kiri yang bisa pan, dan state selalu dibersihkan.
+  const clearPan = () => { dragging = false; box.classList.remove("panning"); };
+
   const onKey = (e) => {
     if (e.key === "Escape") { e.stopPropagation(); closeLb(); }
     else if (e.key === "+" || e.key === "=") zoomAt(1.2, window.innerWidth / 2, window.innerHeight / 2);
@@ -1065,6 +1327,7 @@ function openLightbox(src, name) {
     window.removeEventListener("mousemove", onMove);
     window.removeEventListener("mouseup", onUp);
     window.removeEventListener("keydown", onKey);
+    window.removeEventListener("blur", clearPan);
   };
 
   box.onwheel = (e) => {
@@ -1072,11 +1335,18 @@ function openLightbox(src, name) {
     zoomAt(e.deltaY > 0 ? 0.88 : 1.14, e.clientX, e.clientY);
   };
   box.onmousedown = (e) => {
+    // Pan pakai tombol kiri atau kanan (RMB memang tombol hand), tapi tombol
+    // lain hanya membersihkan state supaya kelas "panning" tidak nyangkut.
+    if (e.button !== 0 && e.button !== 2) { clearPan(); return; }
     if (e.target.closest(".lightbox-bar")) return;
+    if (scale === 1) return;
     dragging = true;
     sx = e.clientX; sy = e.clientY; ox = tx; oy = ty;
     box.classList.add("panning");
   };
+  // Klik kanan dipakai untuk pan, jadi context menu dimatikan di lightbox dan
+  // state pan selalu dibersihkan — dulu mouseup RMB tidak sampai ke window.
+  box.oncontextmenu = (e) => { e.preventDefault(); clearPan(); };
   box.ondblclick = () => zoomAt(scale > 1 ? 0.5 : 2, window.innerWidth / 2, window.innerHeight / 2);
   zIn.onclick = () => zoomAt(1.25, window.innerWidth / 2, window.innerHeight / 2);
   zOut.onclick = () => zoomAt(0.8, window.innerWidth / 2, window.innerHeight / 2);
@@ -1085,6 +1355,7 @@ function openLightbox(src, name) {
   box.onclick = (e) => { if (e.target === box) closeLb(); };
   window.addEventListener("mousemove", onMove);
   window.addEventListener("mouseup", onUp);
+  window.addEventListener("blur", clearPan);
   window.addEventListener("keydown", onKey);
   box.hidden = false;
 }
@@ -1144,6 +1415,58 @@ function tickHtml(m) {
 // pesannya muncul di daftar.
 const pendingQueued = new Set();
 
+// Easter egg caption Home. Dipilih sekali per start supaya teksnya tidak
+// berubah-ubah tiap kali layar digambar ulang. Hanya kadang-kadang (1 dari 5).
+const TAGLINE_EGG_ID = [
+  "Seperti kamu dengannya, hanya Dekat",
+  "Dibuat karena keresahan para pekerja kantoran yang menginginkan fitur lebih pada LAN Chat biasanya",
+  "Dibuat oleh hopeless romantic yang Dekat saja tidak, sudah mengharapkan yang lebih",
+  "Hmm, Dekat. Kisah yang mungkin Anda kenal.",
+  "Menginginkan fitur lebih? Hubungi dekat@natsutamura.my.id",
+];
+const TAGLINE_EGG_EN = [
+  "Needs another feature or found a bug? Feel free to give an issues/PR on Github",
+  "Contact Us at dekat@natsutamura.my.id",
+  "Made with ♥",
+];
+let taglineEggPick = -1;
+/** 70% tagline biasa, 30% easter egg — diundi ulang tiap kali masuk Home. */
+const TAGLINE_EGG_CHANCE = 0.3;
+function taglineEggList() {
+  return S.settings.lang === "en" ? TAGLINE_EGG_EN : TAGLINE_EGG_ID;
+}
+function rollTagline() {
+  if (Math.random() >= TAGLINE_EGG_CHANCE) {
+    taglineEggPick = -1;
+    return;
+  }
+  const n = taglineEggList().length;
+  let next = Math.floor(Math.random() * n);
+  if (n > 1 && next === taglineEggPick) next = (next + 1) % n;
+  taglineEggPick = next;
+}
+
+/** Caption Home: tagline biasa (mayoritas), kadang easter egg. */
+function homeTagline() {
+  if (taglineEggPick < 0) return tr("app.tagline");
+  const list = taglineEggList();
+  return list[taglineEggPick % list.length];
+}
+
+// Thread yang punya pesan belum ditandai dibaca karena jendela tidak
+// terlihat/fokus saat pesannya masuk. Dibalikin saat user kembali melihat app.
+const pendingReads = new Set();
+
+/** Kirim mark_read untuk thread yang tertunda, kalau app sedang terlihat. */
+function flushPendingReads() {
+  if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+  for (const id of pendingReads) invoke("mark_read", { threadId: id }).catch(() => {});
+  pendingReads.clear();
+}
+
+document.addEventListener("visibilitychange", flushPendingReads);
+window.addEventListener("focus", flushPendingReads);
+
 function markQueued(threadId, id) {
   pendingQueued.add(id);
   const arr = S.messages.get(threadId) || [];
@@ -1191,7 +1514,7 @@ function renderBodyInto(container, text) {
 }
 
 function bubbleRow(m, cont, showSender, group, animate, endsRun) {
-  const row = h("div", "row" + (m.mine ? " me" : "") + (cont ? " cont" : "") + (animate ? " anim" : ""));
+  const row = h("div", "row" + (m.mine ? " me" : "") + (cont ? " cont" : "") + (animate ? " anim" : "") + (m.deleted ? " tomb" : ""));
   row.dataset.msg = m.id;
   row.oncontextmenu = (e) => {
     e.preventDefault();
@@ -1205,6 +1528,41 @@ function bubbleRow(m, cont, showSender, group, animate, endsRun) {
     row.appendChild(cont ? h("div", "msg-avatar-gap") : avatarEl(m.from_name, "msg-avatar", false, peerPhoto(m.from_id)));
   }
   if (showSender && !m.mine && group && !cont) stack.appendChild(h("div", "sender", m.from_name));
+
+  // Tombstone: pesan yang dihapus untuk semua. Bubble abu-abu yang sama untuk
+  // pengirim dan penerima, dengan ikon kecil yang duduk rata di depan teks.
+  if (m.deleted) {
+    const b = h("div", "bubble tombstone");
+    if (endsRun) b.classList.add("tail");
+    const ico = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    ico.setAttribute("viewBox", "0 0 24 24");
+    ico.setAttribute("class", "tomb-ico");
+    ico.setAttribute("aria-hidden", "true");
+    const circ = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    circ.setAttribute("cx", "12"); circ.setAttribute("cy", "12"); circ.setAttribute("r", "9.2");
+    const l1 = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    l1.setAttribute("d", "M9.4 9.4l5.2 5.2");
+    const l2 = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    l2.setAttribute("d", "M14.6 9.4l-5.2 5.2");
+    ico.append(circ, l1, l2);
+    b.append(ico, h("span", "tomb-text", tr("msg.tombstone")));
+    stack.appendChild(b);
+    row.appendChild(stack);
+    return row;
+  }
+
+  if (m.forwarded) {
+    const tag = h("div", "fwd-tag");
+    const glyph = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    glyph.setAttribute("viewBox", "0 0 24 24");
+    glyph.setAttribute("class", "fwd-ico");
+    glyph.setAttribute("aria-hidden", "true");
+    const pth = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    pth.setAttribute("d", "M9 6l6 6-6 6");
+    glyph.appendChild(pth);
+    tag.append(glyph, h("span", "", tr("msg.forwarded")));
+    stack.appendChild(tag);
+  }
 
   if (m.reply_to) {
     const q = h("div", "reply-quote");
@@ -1296,7 +1654,7 @@ function renderMessages() {
   if (lastMine) {
     const row = box.querySelector(`.row[data-msg="${lastMine}"]`);
     const m = list.find((x) => x.id === lastMine);
-    if (row && m) {
+    if (row && m && !m.deleted) {
       const meta = h("div", "meta");
       meta.dataset.for = m.id;
       meta.dataset.last = "1";
@@ -1330,7 +1688,7 @@ async function refreshThreads() {
     const blocked = active.kind === "dm" && isBlocked(active.id);
     $("input").disabled = blocked;
     $("btn-send").disabled = blocked;
-    $("btn-attach").disabled = blocked;
+    setAttachDisabled(blocked);
     $("input").placeholder = blocked
       ? tr("chat.placeholder.blocked")
       : tr("chat.placeholder", { name: threadName(active) });
@@ -1361,11 +1719,11 @@ async function openThread(id) {
     $("input").value = "";
     $("input").disabled = true;
     $("btn-send").disabled = true;
-    $("btn-attach").disabled = true;
+    setAttachDisabled(true);
   } else {
     $("input").disabled = false;
     $("btn-send").disabled = false;
-    $("btn-attach").disabled = false;
+    setAttachDisabled(false);
   }
   autosize();
   updateSendState();
@@ -1422,6 +1780,14 @@ let idleTimer = null;
 let lastActivityAt = 0;
 const IDLE_MS = 5 * 60 * 1000;
 
+// Kunci app (PIN). `lockPending` memastikan layar kunci cuma dipasang sekali
+// walau dua pemicu datang bersamaan (tombol X dan timeout idle).
+let lockPending = null;
+let lockLastActivity = Date.now();
+let lockWatch = null;
+let lockState = { pin: false, idleMin: 0 };
+const LOCK_TICK_MS = 5000;
+
 function scheduleAutoIdle() {
   clearTimeout(idleTimer);
   idleTimer = setTimeout(() => {
@@ -1437,6 +1803,7 @@ function markActivity() {
   const now = Date.now();
   if (now - lastActivityAt < 1000) return;
   lastActivityAt = now;
+  lockLastActivity = now;
   if (autoIdle && S.me) {
     autoIdle = false;
     S.me.status = "online";
@@ -1505,7 +1872,7 @@ function setSidebarWidth(px) {
 
 /** Teks statis di index.html (toolbar, label bagian) diperbarui sesuai bahasa. */
 function syncStaticText() {
-  $("home-desc").textContent = tr("app.tagline");
+  $("home-desc").textContent = homeTagline();
   $("search").placeholder = tr("search");
   $("btn-home").title = tr("nav.home");
   $("btn-settings").title = tr("nav.settings");
@@ -1524,6 +1891,90 @@ function syncStaticText() {
 }
 
 /* ---------------- ui kecil ---------------- */
+// ---- Notifikasi update otomatis -------------------------------------------
+// Dicek sekali di start; kalau ada rilis baru, tampilkan kartu permanen di
+// pojok kanan bawah dengan tombol Unduh (pakai alur install_update yang sama
+// dengan Pengaturan). Versi yang ditutup diingat supaya tidak muncul lagi.
+async function checkForUpdateNotice() {
+  let dismissed = null;
+  try { dismissed = localStorage.getItem("dekat.updateDismissed"); } catch {}
+  let u;
+  try {
+    u = await invoke("check_update");
+  } catch {
+    return;
+  }
+  if (!u || !u.available || !u.downloadUrl) return;
+  if (u.latest === dismissed) return;
+  showUpdateCard(u);
+}
+
+function showUpdateCard(u) {
+  const el = h("div", "toast update-card");
+  const box = h("div", "");
+  box.appendChild(h("div", "t-title", tr("update.cardTitle", { v: u.latest })));
+  box.appendChild(h("div", "t-body", tr("update.cardBody")));
+  el.appendChild(box);
+
+  const actions = h("div", "ub-actions");
+  const dl = h("button", "btn primary sm", tr("update.download", { v: u.latest }));
+  dl.onclick = async () => {
+    dl.disabled = true;
+    dl.textContent = tr("settings.downloading");
+    try {
+      await invoke("install_update", { url: u.downloadUrl, assetName: u.assetName });
+      el.remove();
+      toast(tr("update.installing"), u.latest);
+    } catch (err) {
+      dl.disabled = false;
+      dl.textContent = tr("update.download", { v: u.latest });
+      toast(tr("settings.updateFail", { e: String(err) }), "");
+    }
+  };
+  const close = h("button", "ub-close", "✕");
+  close.title = tr("update.dismiss");
+  close.onclick = () => {
+    el.remove();
+    try { localStorage.setItem("dekat.updateDismissed", u.latest); } catch {}
+  };
+  actions.appendChild(dl);
+  actions.appendChild(close);
+  el.appendChild(actions);
+  $("toasts").appendChild(el);
+}
+
+// ---- Suara notifikasi (aset WAV buatan sendiri, bebas royalti) ------------
+const SOUNDS = {
+  ding: new Audio("sounds/ding.wav"),
+  ring: new Audio("sounds/ring.wav"),
+};
+SOUNDS.ring.loop = true;
+
+/** Mainkan suara notifikasi; diam kalau browser belum izinkan autoplay. */
+function playSound(name) {
+  try {
+    const a = SOUNDS[name];
+    if (!a) return;
+    a.currentTime = 0;
+    a.play().catch(() => {});
+  } catch {}
+}
+
+function stopSound(name) {
+  try {
+    const a = SOUNDS[name];
+    if (!a) return;
+    a.pause();
+    a.currentTime = 0;
+  } catch {}
+}
+
+/** Suara notifikasi hanya berbunyi kalau popup aktif dan status bukan DND. */
+function dekatSoundAllowed() {
+  return S.settings.notif_popup !== false && (S.me ? S.me.status : "online") !== "dnd";
+}
+window.dekatSoundAllowed = dekatSoundAllowed;
+
 function toast(title, body, key) {
   if (key) {
     const prev = document.querySelector(`.toast[data-key="${key}"]`);
@@ -1577,6 +2028,8 @@ function clearReply() {
 }
 
 function showMessageMenu(e, m) {
+  // Tombstone tidak punya isi untuk dibalas, diberi reaksi, atau dihapus lagi.
+  if (m.deleted) return;
   const menu = $("ctx-menu");
   menu.innerHTML = "";
   const emojis = h("div", "ctx-emojis");
@@ -1594,8 +2047,12 @@ function showMessageMenu(e, m) {
   menu.appendChild(emojis);
   const items = [
     { label: tr("msg.reply"), run: () => setReplyTo(m) },
-    { label: tr("msg.copy"), run: () => { navigator.clipboard.writeText(m.body || "").catch(() => {}); } },
   ];
+  // Teruskan berlaku untuk teks maupun lampiran (gambar/file ikut diteruskan
+  // sebagai file utuh, karena itu rust yang mengirim ulang berkasnya).
+  const canForward = Boolean((m.body || "").trim() || (m.attachment && m.attachment.path));
+  if (canForward) items.push({ label: tr("msg.forward"), run: () => openForwardPicker(m) });
+  items.push({ label: tr("msg.copy"), run: () => { navigator.clipboard.writeText(m.body || "").catch(() => {}); } });
   if (m.mine) items.push({ label: tr("msg.deleteAll"), danger: true, run: () => deleteMessageForAll(m) });
   items.push({ label: tr("msg.deleteMe"), danger: true, run: () => deleteMessageForMe(m) });
   for (const it of items) {
@@ -1606,6 +2063,47 @@ function showMessageMenu(e, m) {
   menu.style.left = Math.min(e.clientX, window.innerWidth - 230) + "px";
   menu.style.top = Math.min(e.clientY, window.innerHeight - 260) + "px";
   menu.hidden = false;
+}
+
+/** Pilih tujuan teruskan pesan: semua chat (DM, grup, broadcast). */
+function openForwardPicker(m) {
+  const rows = S.threads.map((th) => {
+    const name = threadName(th);
+    const photo = threadPhoto(th);
+    const off = th.kind === "dm" && peerOffline(th.id);
+    const grp = th.kind === "group";
+    return `
+      <button class="grp-member" data-fwd="${escapeAttr(th.id)}">
+        <span class="avatar sm${grp ? " grp" : ""}${off ? " off" : ""}${photo ? " has-photo" : ""}">${
+          photo
+            ? `<img src="${escapeAttr(photo)}" alt="${escapeAttr(name)}">`
+            : escapeHtml(initials(name))
+        }</span>
+        <span class="nm">${escapeHtml(name)}</span>
+        <span class="hint">${grp ? escapeHtml(tr("thread.group")) : ""}</span>
+      </button>`;
+  }).join("");
+  openModal(
+    `<div class="modal-head"><button class="modal-x" id="fwd-x" title="${escapeAttr(tr("btn.close"))}">✕</button></div>
+     <h3>${escapeHtml(tr("msg.forwardTo"))}</h3>
+     <div class="hint" style="margin:2px 0 4px">${escapeHtml(tr("msg.forwardHint"))}</div>
+     <div class="grp-members" id="fwd-list">${
+       rows || `<div class="hint">${escapeHtml(tr("msg.forwardEmpty"))}</div>`
+     }</div>`
+  );
+  $("fwd-x").onclick = closeModal;
+  $("fwd-list").addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-fwd]");
+    if (!btn) return;
+    const targetId = btn.getAttribute("data-fwd");
+    closeModal();
+    try {
+      await invoke("forward_message", { messageId: m.id, threadId: targetId });
+      toast(tr("msg.forwardedToast"), "");
+    } catch (err) {
+      toast(tr("msg.forwardFail"), String(err));
+    }
+  });
 }
 
 async function toggleReaction(m, emoji) {
@@ -1638,11 +2136,28 @@ async function deleteMessageForAll(m) {
   if (!threadId) return;
   try {
     await invoke("delete_message_all", { threadId, messageId: m.id });
-    removeMessageLocal(threadId, m.id);
+    markDeletedLocal(threadId, m.id);
     toast(tr("msg.deletedAll"), "");
   } catch (err) {
     toast(tr("msg.failDelete"), String(err));
   }
+}
+
+/** Ubah pesan jadi tombstone di layar tanpa memuat ulang thread. */
+function markDeletedLocal(threadId, messageId) {
+  const arr = S.messages.get(threadId) || [];
+  const m = arr.find((x) => x.id === messageId);
+  if (m) {
+    m.deleted = true;
+    m.body = "";
+    m.attachment = null;
+    m.reply_to = null;
+    m.reactions = [];
+    m.queued = false;
+  }
+  fileProgress.delete(messageId);
+  if (S.active === threadId && !S.settings.home) renderMessages();
+  refreshThreads().catch(() => {});
 }
 
 function removeMessageLocal(threadId, messageId) {
@@ -1715,6 +2230,8 @@ function showThreadMenu(e, th) {
         await refreshThreads();
       },
     },
+    { label: th.pinned ? tr("menu.unpin") : tr("menu.pin"), run: () => togglePin(th) },
+    { label: th.archived ? tr("menu.unarchive") : tr("menu.archive"), run: () => toggleArchive(th) },
     ...(th.kind === "group"
       ? [{ label: tr("menu.editGroup"), run: () => editGroupModal(th) }]
       : [
@@ -1727,6 +2244,31 @@ function showThreadMenu(e, th) {
         ]),
     { label: tr("menu.clearChat"), danger: true, run: () => clearChatFlow(th) },
   ]);
+}
+
+/** Sematkan/lepas sematan. Chat yang disematkan sekaligus keluar dari arsip. */
+async function togglePin(th) {
+  const on = !th.pinned;
+  try {
+    await invoke("set_thread_pinned", { threadId: th.id, pinned: on });
+    if (on && th.archived) await invoke("set_thread_archived", { threadId: th.id, archived: false });
+    await refreshThreads();
+    toast(on ? tr("toast.pinned") : tr("toast.unpinned"), threadName(th));
+  } catch (err) {
+    toast(tr("toast.actionFail"), String(err));
+  }
+}
+
+/** Pindahkan chat ke arsip atau kembalikan ke daftar utama. */
+async function toggleArchive(th) {
+  const on = !th.archived;
+  try {
+    await invoke("set_thread_archived", { threadId: th.id, archived: on });
+    await refreshThreads();
+    toast(on ? tr("toast.archived") : tr("toast.unarchived"), threadName(th));
+  } catch (err) {
+    toast(tr("toast.actionFail"), String(err));
+  }
 }
 
 function openModal(html, cls) {
@@ -1794,7 +2336,7 @@ async function pairingModal() {
       const addr = await invoke("add_peer_uri", { uri: v });
       $("pair-hint").textContent = tr("pair.connected", { addr });
       S.peers = await invoke("peers");
-      rememberPeerPhotos(S.peers);
+      rememberPeerProfiles(S.peers);
       renderPeers();
     } catch (err) {
       $("pair-hint").textContent = tr("pair.fail", { e: String(err) });
@@ -1808,7 +2350,9 @@ function settingsModal(initialTab) {
   const tabs = [
     { id: "profile", label: tr("settings.profile") },
     { id: "general", label: tr("settings.general") },
+    { id: "security", label: tr("settings.security") },
     { id: "appearance", label: tr("settings.appearance") },
+    { id: "beta", label: tr("settings.beta") },
     { id: "about", label: tr("settings.about") },
   ];
   let current = initialTab || S.settingsTab || "profile";
@@ -1840,7 +2384,9 @@ function settingsModal(initialTab) {
     [...$("st-nav").children].forEach((b) => b.classList.toggle("on", b.dataset.tab === current));
     if (current === "profile") paintProfile();
     else if (current === "general") paintGeneral();
+    else if (current === "security") paintSecurity();
     else if (current === "appearance") paintAppearance();
+    else if (current === "beta") paintBeta();
     else paintAbout();
   }
 
@@ -1938,6 +2484,11 @@ function settingsModal(initialTab) {
         <label class="toggle"><input type="checkbox" id="st-autostart"><span class="track"></span></label>
       </div>
       <div class="hint">${escapeHtml(tr("settings.startupHint"))}</div>
+      <h4>${escapeHtml(tr("settings.notif"))}</h4>
+      <div class="row-line"><span>${escapeHtml(tr("settings.notifPopup"))}</span>
+        <label class="toggle"><input type="checkbox" id="st-notif"><span class="track"></span></label>
+      </div>
+      <div class="hint">${escapeHtml(tr("settings.notifPopupHint"))}</div>
       <h4>${escapeHtml(tr("settings.files"))}</h4>
       <div class="row-line"><span>${escapeHtml(tr("settings.files"))}</span>
         <button class="btn sm" id="pf-files">${escapeHtml(tr("settings.filesOpen"))}</button>
@@ -1953,6 +2504,13 @@ function settingsModal(initialTab) {
 
     $("st-lang").value = S.settings.lang || "id";
     $("st-lang").onchange = (e) => { setLang(e.target.value); paint(); };
+
+    const stNotif = $("st-notif");
+    stNotif.checked = S.settings.notif_popup !== false;
+    stNotif.onchange = (e) => {
+      S.settings.notif_popup = e.target.checked;
+      invoke("set_setting", { key: "notif_popup", value: e.target.checked ? "1" : "0" }).catch(() => {});
+    };
 
     invoke("autostart_enabled")
       .then((on) => { const el = $("st-autostart"); if (el) el.checked = !!on; })
@@ -1984,6 +2542,134 @@ function settingsModal(initialTab) {
     };
     $("pf-pair").onclick = pairingModal;
     $("pf-blocked").onclick = blockedModal;
+  }
+
+  function paintSecurity() {
+    const idleChoices = [0, 1, 2, 5, 10, 15, 30, 60];
+    const curIdle = Math.max(0, Number(S.settings.lock_idle_min) || 0);
+    if (!idleChoices.includes(curIdle)) idleChoices.push(curIdle); // nilai lama/custom tetap tampil
+    idleChoices.sort((a, b) => a - b);
+    const idleLabel = (m) => (m === 0 ? tr("settings.lockIdleOff") : tr("settings.lockIdleMin", { m }));
+
+    pane.innerHTML = `
+      <h4>${escapeHtml(tr("settings.lock"))}</h4>
+      <div class="row-line"><span>${escapeHtml(tr("settings.lockPin"))}</span>
+        <label class="toggle"><input type="checkbox" id="st-pin"><span class="track"></span></label>
+      </div>
+      <div class="hint">${escapeHtml(tr("settings.lockHint"))}</div>
+      <div class="pin-row" id="st-pin-form" hidden>
+        <input id="st-pin-new" type="password" inputmode="numeric" maxlength="6"
+          placeholder="${escapeAttr(tr("settings.pinNew"))}" autocomplete="off">
+        <input id="st-pin-cur" type="password" inputmode="numeric" maxlength="6"
+          placeholder="${escapeAttr(tr("settings.pinCurrent"))}" autocomplete="off" hidden>
+        <button class="btn sm primary" id="st-pin-save">${escapeHtml(tr("btn.save"))}</button>
+      </div>
+      <div class="hint" id="st-pin-hint"></div>
+      <h4>${escapeHtml(tr("settings.lockIdle"))}</h4>
+      <div class="row-line"><span>${escapeHtml(tr("settings.lockIdle"))}</span>
+        <select id="st-pin-idle">${idleChoices
+          .map((m) => `<option value="${m}">${escapeHtml(idleLabel(m))}</option>`)
+          .join("")}</select>
+      </div>
+      <div class="hint">${escapeHtml(tr("settings.lockIdleHint"))}</div>
+      <h4>${escapeHtml(tr("settings.lockNow"))}</h4>
+      <div class="row-line"><span>${escapeHtml(tr("settings.lockNowHint"))}</span>
+        <button class="btn sm" id="st-lock-now">${escapeHtml(tr("settings.lockNow"))}</button>
+      </div>
+      <div class="hint" id="st-lock-now-hint" hidden>${escapeHtml(tr("settings.lockNeedPin"))}</div>`;
+
+    const pinToggle = $("st-pin");
+    const pinForm = $("st-pin-form");
+    const pinHint = $("st-pin-hint");
+    const newPin = $("st-pin-new");
+    const curPin = $("st-pin-cur");
+    const idleSel = $("st-pin-idle");
+    const lockNowBtn = $("st-lock-now");
+    const lockNowHint = $("st-lock-now-hint");
+
+    // Tombol "Kunci Sekarang" cuma berguna kalau PIN aktif — tanpa PIN app
+    // terkunci selamanya, jadi tombolnya dimatikan dan diberi penjelasan.
+    const paintLockNow = (pinOn) => {
+      lockNowBtn.disabled = !pinOn;
+      lockNowHint.hidden = pinOn;
+    };
+
+    idleSel.value = String(curIdle);
+    idleSel.onchange = async () => {
+      const want = Number(idleSel.value) || 0;
+      try {
+        const applied = Number(await invoke("set_pin_idle", { minutes: want })) || 0;
+        S.settings.lock_idle_min = applied;
+        lockState.idleMin = applied;
+        idleSel.value = String(applied);
+        lockLastActivity = Date.now();
+      } catch (err) {
+        toast(tr("settings.fail", { e: String(err) }));
+      }
+    };
+
+    lockNowBtn.onclick = async () => {
+      await refreshLockState();
+      if (!lockState.pin) return paintLockNow(false);
+      closeModal();
+      await lockApp();
+    };
+
+    let pinOn = false;
+    paintLockNow(false);
+    invoke("pin_enabled")
+      .then((on) => {
+        pinOn = !!on;
+        pinToggle.checked = pinOn;
+        pinForm.hidden = true;
+        lockState.pin = pinOn;
+        paintLockNow(pinOn);
+      })
+      .catch(() => {});
+
+    // Nyala: pasang/ubah PIN (butuh PIN lama kalau sudah ada).
+    // Mati: lepas PIN, butuh PIN yang benar.
+    const showForm = (mode) => {
+      pinForm.dataset.mode = mode;
+      pinForm.hidden = false;
+      newPin.value = "";
+      curPin.value = "";
+      newPin.hidden = mode === "clear";
+      curPin.hidden = !pinOn;
+      pinHint.textContent = "";
+      (newPin.hidden ? curPin : newPin).focus();
+    };
+    pinToggle.onchange = (e) => {
+      const want = e.target.checked;
+      if (want === pinOn) return;
+      showForm(want ? "set" : "clear");
+    };
+    $("st-pin-save").onclick = async () => {
+      const pin = newPin.value.trim();
+      const cur = curPin.value.trim();
+      const mode = pinForm.dataset.mode || "set";
+      try {
+        if (mode === "clear") {
+          await invoke("pin_clear", { pin: cur });
+          pinOn = false;
+          pinToggle.checked = false;
+          pinForm.hidden = true;
+          pinHint.textContent = tr("settings.pinOff");
+        } else {
+          await invoke("pin_set", { pin, current: cur || null });
+          pinOn = true;
+          pinToggle.checked = true;
+          pinForm.hidden = true;
+          pinHint.textContent = tr("settings.pinOn");
+        }
+        lockState.pin = pinOn;
+        lockLastActivity = Date.now();
+        paintLockNow(pinOn);
+      } catch (err) {
+        pinHint.textContent = String(err);
+        pinToggle.checked = pinOn;
+      }
+    };
   }
 
   function paintAppearance() {
@@ -2034,6 +2720,59 @@ function settingsModal(initialTab) {
       invoke("set_setting", { key: "scale", value: String(S.settings.scale) }).catch(() => {});
     };
     $("st-sidebar").oninput = (e) => setSidebarWidth(Number(e.target.value));
+  }
+
+  function paintBeta() {
+    pane.innerHTML = `
+      <h4>${escapeHtml(tr("settings.instance"))}</h4>
+      <div class="row-line"><span>${escapeHtml(tr("settings.instance"))}</span>
+        <div class="stepper">
+          <button class="btn sm" id="st-inst-minus" title="-">-</button>
+          <b id="st-inst-count">1</b>
+          <button class="btn sm" id="st-inst-plus" title="+">+</button>
+        </div>
+      </div>
+      <div class="hint" id="st-inst-hint">${escapeHtml(tr("settings.instanceHint", { max: 5 }))}</div>`;
+    const paintInstances = (info) => {
+      if (!info) return;
+      const count = $("st-inst-count");
+      if (count) count.textContent = String(info.count);
+      const minus = $("st-inst-minus");
+      const plus = $("st-inst-plus");
+      if (minus) minus.disabled = !info.main || info.count <= 1;
+      if (plus) plus.disabled = !info.main || info.count >= info.max;
+      const hint = $("st-inst-hint");
+      if (hint) {
+        hint.textContent = info.main
+          ? tr("settings.instanceHint", { max: info.max })
+          : tr("settings.instanceOnlyMain");
+      }
+    };
+    invoke("instances_info").then(paintInstances).catch(() => {});
+    $("st-inst-plus").onclick = async () => {
+      const btn = $("st-inst-plus");
+      btn.disabled = true;
+      try {
+        const info = await invoke("add_instance");
+        paintInstances(info);
+        toast(tr("settings.instanceAdded"), tr("settings.totalInstance", { n: info.count }));
+      } catch (err) {
+        toast(tr("settings.instanceFail"), String(err));
+        invoke("instances_info").then(paintInstances).catch(() => {});
+      }
+    };
+    $("st-inst-minus").onclick = async () => {
+      const btn = $("st-inst-minus");
+      btn.disabled = true;
+      try {
+        const info = await invoke("remove_instance");
+        paintInstances(info);
+        toast(tr("settings.instanceClosed"), tr("settings.totalInstance", { n: info.count }));
+      } catch (err) {
+        toast(tr("settings.instanceFail"), String(err));
+        invoke("instances_info").then(paintInstances).catch(() => {});
+      }
+    };
   }
 
   function paintAbout() {
@@ -2365,7 +3104,13 @@ async function wireEvents() {
     if (S.active === threadId && !S.settings.home) {
       renderMessages();
       renderThreads();
-      if (!message.mine) invoke("mark_read", { threadId }).catch(() => {});
+      // "Dibaca" hanya boleh terkirim kalau jendela benar-benar terlihat —
+      // chat terbuka di belakang app lain tetap "Terkirim" sampai user balik.
+      if (!message.mine && document.visibilityState === "visible" && document.hasFocus()) {
+        invoke("mark_read", { threadId }).catch(() => {});
+      } else if (!message.mine) {
+        pendingReads.add(threadId);
+      }
     } else {
       renderThreads();
       if (notify) {
@@ -2373,6 +3118,9 @@ async function wireEvents() {
         document.title = "● " + baseTitle() + " — " + tr("toast.newMsg");
       }
     }
+    // "ding" juga berbunyi saat thread-nya sedang terbuka tapi jendelanya
+    // di belakang app lain — itu memang kondisi yang butuh perhatian.
+    if (notify) playSound("ding");
   });
 
   await listen("lc://ack", ({ payload }) => {
@@ -2422,7 +3170,7 @@ async function wireEvents() {
   });
 
   await listen("lc://msg-deleted", ({ payload }) => {
-    removeMessageLocal(payload.threadId, payload.messageId);
+    markDeletedLocal(payload.threadId, payload.messageId);
   });
 
   await listen("lc://typing", ({ payload }) => {
@@ -2542,8 +3290,6 @@ async function wireEvents() {
     const paths = (ev.payload && ev.payload.paths) || [];
     if (!paths.length) return;
     if (!S.active) return toast(tr("toast.pickChat"), tr("file.dropHint"));
-    const th = S.threads.find((x) => x.id === S.active);
-    if (th && th.kind !== "dm") return toast(tr("file.dmOnly"), tr("file.dmOnlyHint"));
     for (const path of paths) {
       try {
         await invoke("send_file_path", { threadId: S.active, path });
@@ -2561,6 +3307,9 @@ async function wireEvents() {
   window.addEventListener("blur", clearDragOver);
 
   await listen("lc://warn", ({ payload }) => toast(tr("toast.info"), payload.message));
+  // Tombol X menyembunyikan window; Rust mengirim event ini supaya app terkunci
+  // dan terbuka lagi di layar PIN.
+  await listen("lc://lock", () => lockApp());
 }
 
 /* ---------------- sidebar resize ---------------- */
@@ -2694,9 +3443,230 @@ async function changelogAfterUpdate(returningUser) {
   writeSeenVersions(shown.concat(unseen.map((e) => e.version)));
 }
 
+/**
+ * Layar kunci PIN (4–6 angka). Resolve setelah PIN benar atau PIN tidak aktif,
+ * jadi dipanggil paling awal di boot() dan menahan seluruh app sampai terbuka.
+ */
+/**
+ * Baca kebijakan kunci dari backend. Satu sumber kebenaran: aktif/tidaknya PIN
+ * dan timeout idle (sudah dipotong ke batas sah di sisi Rust).
+ */
+async function refreshLockState() {
+  const [on, min] = await Promise.all([
+    invoke("pin_enabled").catch(() => false),
+    invoke("pin_idle_minutes").catch(() => 0),
+  ]);
+  lockState = { pin: !!on, idleMin: Math.max(0, Number(min) || 0) };
+  return lockState;
+}
+
+/**
+ * Pasang layar kunci. Tanpa PIN aktif app tidak dikunci: tidak ada cara
+ * membukanya lagi, jadi kunci hanya masuk akal kalau PIN sudah dipasang.
+ */
+function lockApp() {
+  if (lockPending) return lockPending;
+  lockPending = refreshLockState()
+    .then((pol) => {
+      if (!pol.pin) return false;
+      lockLastActivity = Date.now();
+      return showLockScreen();
+    })
+    .catch(() => false)
+    .then((ok) => {
+      lockPending = null;
+      lockLastActivity = Date.now();
+      return ok;
+    });
+  return lockPending;
+}
+
+/** Kunci otomatis kalau tidak ada aktivitas di app selama timeout yang diatur. */
+function lockWatchTick() {
+  if (lockPending || !lockState.pin || !lockState.idleMin) return;
+  if (Date.now() - lockLastActivity >= lockState.idleMin * 60_000) lockApp();
+}
+
+function startLockWatch() {
+  if (lockWatch) return;
+  lockWatch = setInterval(lockWatchTick, LOCK_TICK_MS);
+}
+
+function showLockScreen() {
+  return new Promise((resolve) => {
+    const wrap = document.createElement("div");
+    wrap.className = "pin-lock";
+    wrap.innerHTML = `
+      <div class="pin-card">
+        <div class="pin-logo">${escapeHtml("Dekat")}</div>
+        <div class="pin-sub" id="pin-sub">${escapeHtml(tr("lock.enter"))}</div>
+        <div class="pin-dots" id="pin-dots" aria-live="polite"></div>
+        <div class="pin-pad" id="pin-pad">
+          ${[1,2,3,4,5,6,7,8,9].map((n) => `<button class="pin-key" data-k="${n}">${n}</button>`).join("")}
+          <button class="pin-key ghost" data-k="del" aria-label="${escapeAttr(tr("lock.del"))}">⌫</button>
+          <button class="pin-key" data-k="0">0</button>
+          <button class="pin-key ghost" data-k="ok">↵</button>
+        </div>
+        <button class="pin-forgot" id="pin-forgot">${escapeHtml(tr("lock.forgot"))}</button>
+        <div class="pin-help" id="pin-help" hidden>
+          <div class="pin-help-card">
+            <h3>${escapeHtml(tr("lock.forgotTitle"))}</h3>
+            <p>${escapeHtml(tr("lock.forgotBody"))}</p>
+            <div class="pin-help-note" id="pin-help-note" hidden></div>
+            <div class="pin-help-actions">
+              <button class="btn" id="pin-help-cancel">${escapeHtml(tr("btn.cancel"))}</button>
+              <button class="btn" id="pin-help-data">${escapeHtml(tr("lock.forgotData"))}</button>
+              <button class="btn" id="pin-help-uninstall">${escapeHtml(tr("lock.forgotUninstall"))}</button>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    document.body.classList.add("locked");
+
+    let pin = "";
+    let busy = false;
+    let unlocked = false;
+    let pinLen = 0; // panjang PIN tersimpan; 0 = belum diketahui (PIN versi lama)
+    let helpOpen = false;
+    const dots = wrap.querySelector("#pin-dots");
+    const sub = wrap.querySelector("#pin-sub");
+    const paint = () => {
+      // 4-6 digit: tampilkan minimal 4 titik, tambah saat lebih panjang.
+      const n = Math.max(4, pin.length);
+      dots.innerHTML = Array.from({ length: n }, (_, i) =>
+        `<span class="pin-dot${i < pin.length ? " on" : ""}"></span>`).join("");
+    };
+    paint();
+
+    const fail = (msg) => {
+      wrap.classList.add("shake");
+      setTimeout(() => wrap.classList.remove("shake"), 420);
+      sub.textContent = msg;
+      sub.classList.add("err");
+      pin = "";
+      paint();
+    };
+
+    // `silent`: jangan tampilkan error, karena angkanya mungkin baru sebagian
+    // (dipakai untuk PIN lama yang panjangnya belum tersimpan).
+    const submit = async (silent = false) => {
+      if (busy || unlocked) return;
+      const attempt = pin;
+      if (attempt.length < 4) {
+        if (!silent) fail(tr("lock.short"));
+        return;
+      }
+      busy = true;
+      try {
+        const ok = await invoke("pin_check", { pin: attempt });
+        if (ok) {
+          unlocked = true;
+          document.body.classList.remove("locked");
+          document.removeEventListener("keydown", onKey);
+          wrap.classList.add("out");
+          setTimeout(() => { wrap.remove(); resolve(); }, 220);
+          return;
+        }
+        if (!silent) fail(tr("lock.wrong"));
+      } catch (err) {
+        if (!silent) fail(String(err));
+      } finally {
+        busy = false;
+        // Digit yang masuk selama pengecekan tetap harus dicoba.
+        const full = pinLen >= 4 ? pin.length === pinLen : pin.length === 6;
+        if (!unlocked && !silent && pin.length >= 4 && full) submit();
+      }
+    };
+
+    // Angka terakhir langsung dicocokkan — tidak perlu menekan ↵.
+    const autoCheck = () => {
+      if (busy || unlocked || pin.length < 4) return;
+      if (pinLen >= 4) {
+        if (pin.length === pinLen) submit();
+        return;
+      }
+      if (pin.length === 6) return submit();
+      // PIN versi lama (panjang tak tersimpan): coba diam-diam tiap digit,
+      // supaya PIN 4–5 angka juga langsung terbuka.
+      submit(true);
+    };
+
+    invoke("pin_length")
+      .then((n) => {
+        pinLen = Number(n) || 0;
+        if (pinLen >= 4 && pin.length === pinLen) submit();
+      })
+      .catch(() => {});
+
+    const help = wrap.querySelector("#pin-help");
+    const helpNote = wrap.querySelector("#pin-help-note");
+    const openHelp = () => {
+      helpOpen = true;
+      help.hidden = false;
+      help.querySelector("#pin-help-cancel").focus();
+    };
+    const closeHelp = () => {
+      helpOpen = false;
+      help.hidden = true;
+      wrap.querySelector("#pin-forgot").focus();
+    };
+    const helpFail = (err) => {
+      helpNote.hidden = false;
+      helpNote.textContent = `${tr("lock.forgotFail")} (${err})`;
+    };
+    wrap.querySelector("#pin-forgot").onclick = openHelp;
+    wrap.querySelector("#pin-help-cancel").onclick = closeHelp;
+    wrap.querySelector("#pin-help-data").onclick = () => {
+      invoke("storage_info")
+        .then((si) => invoke("open_path", { path: si.data_dir || si.dataDir }))
+        .catch(helpFail);
+    };
+    wrap.querySelector("#pin-help-uninstall").onclick = () => {
+      invoke("open_apps_settings").catch(helpFail);
+    };
+
+    wrap.querySelector("#pin-pad").onclick = (e) => {
+      const b = e.target.closest("[data-k]");
+      if (!b) return;
+      const k = b.dataset.k;
+      sub.classList.remove("err");
+      sub.textContent = tr("lock.enter");
+      if (k === "del") pin = pin.slice(0, -1);
+      else if (k === "ok") return submit();
+      else if (pin.length < 6) pin += k;
+      paint();
+      autoCheck();
+    };
+
+    // Keyboard fisik juga bisa: angka, Backspace, Enter.
+    const onKey = (e) => {
+      if (helpOpen) {
+        if (e.key === "Escape") { closeHelp(); e.preventDefault(); }
+        return;
+      }
+      if (e.key >= "0" && e.key <= "9") {
+        if (pin.length < 6) pin += e.key;
+        paint();
+        autoCheck();
+        e.preventDefault();
+      } else if (e.key === "Backspace") {
+        pin = pin.slice(0, -1); paint(); e.preventDefault();
+      } else if (e.key === "Enter") {
+        submit(); e.preventDefault();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    // Fokuskan pad supaya Tab langsung masuk ke tombol PIN.
+    wrap.querySelector(".pin-key").focus();
+  });
+}
+
 async function boot() {
-  const b = await invoke("bootstrap");
-  S.me = b.me;
+  // PIN lock: kalau aktif, layar kunci tampil dulu dan menutupi seluruh app.
+  await lockApp();
+  startLockWatch();
+  const b = await invoke("bootstrap");  S.me = b.me;
   S.threads = b.threads;
   S.peers = mergePeers(b.peers);
   S.blocked = b.blocked || [];
@@ -2710,6 +3680,8 @@ async function boot() {
   renderAll();
   await wireEvents();
   initSidebarResize();
+  // Cek rilis GitHub sekali di start (jangan tahan boot).
+  setTimeout(checkForUpdateNotice, 6000);
 
   const input = $("input");
 
@@ -2790,11 +3762,20 @@ async function boot() {
   $("btn-attach").onclick = async () => {
     if (!S.active) return toast(tr("toast.pickChat"), tr("toast.attachNeed"));
     if (isBlocked(S.active)) return toast(tr("chat.blocked"), tr("chat.placeholder.blocked"));
+    // Satu dialog sekaligus. Flag ini, bukan atribut disabled, yang menahan klik
+    // ganda: refresh latar (refreshThreads/openThread) menulis ulang disabled
+    // tombol selama dialog masih terbuka.
+    if (filePickerBusy) return;
+    filePickerBusy = true;
+    setAttachDisabled(false);
     try {
       const r = await invoke("send_file", { threadId: S.active });
       if (r === "dibatalkan") return;
     } catch (err) {
       toast(tr("file.sendFail"), String(err));
+    } finally {
+      filePickerBusy = false;
+      setAttachDisabled(false);
     }
   };
   $("btn-call").onclick = () => {
@@ -2827,16 +3808,104 @@ async function boot() {
   };
 
   function threadInfoModal(th) {
+    // DM: langsung buka profil user. Grup: info thread + daftar anggota yang
+    // bisa diklik untuk membuka profil masing-masing.
+    if (th.kind === "dm") {
+      const p = S.peers.find((x) => x.id === th.id);
+      peerProfileModal(th.id, p ? p.name : threadName(th), p);
+      return;
+    }
+    const members = th.members
+      .map((id) => ({ id, p: S.peers.find((x) => x.id === id) }))
+      .sort((a, b) => (b.p ? b.p.online - a.p.online : 0));
     openModal(`<div class="modal-head"><button class="modal-x" id="info-x" title="${escapeAttr(tr("btn.close"))}">✕</button></div>
       <h3>${escapeHtml(threadName(th))}</h3>
       <div class="row-line"><span>${escapeHtml(tr("info.type"))}</span><span>${escapeHtml(th.kind)}</span></div>
       <div class="row-line"><span>${escapeHtml(tr("info.id"))}</span><span>${escapeHtml(th.id)}</span></div>
       <div class="row-line"><span>${escapeHtml(tr("info.members"))}</span><span>${th.members.length || "-"}</span></div>
+      <div class="grp-members" id="info-members">${members.map(({ id, p }) => {
+        const nm = (p && p.name) || peerNames[id] || id;
+        const ph = peerPhoto(id);
+        const off = !(p && p.online);
+        return `
+        <button class="grp-member" data-id="${escapeAttr(id)}">
+          <span class="avatar xs${ph ? " has-photo" : ""}${off ? " off" : ""}">${ph ? `<img src="${escapeAttr(ph)}" alt="${escapeAttr(nm)}">` : escapeHtml(initials(nm))}</span>
+          <span class="nm">${escapeHtml(nm)}</span>
+          <span class="hint">${p ? (p.online ? escapeHtml(p.os) : escapeHtml(tr("status.offline"))) : "—"}</span>
+        </button>`;
+      }).join("")}</div>
       <div class="hint">${escapeHtml(tr("info.hint"))}</div>
       <div class="actions"><button class="btn primary" id="info-ok">${escapeHtml(tr("btn.close"))}</button></div>`);
     $("info-ok").onclick = closeModal;
     $("info-x").onclick = closeModal;
+    $("info-members").onclick = (e) => {
+      const b = e.target.closest(".grp-member");
+      if (!b) return;
+      const id = b.dataset.id;
+      const p = S.peers.find((x) => x.id === id);
+      peerProfileModal(id, p ? p.name : id, p);
+    };
   }
+
+  /** Profil user lain: avatar, nama, status, perangkat, fingerprint, aksi cepat. */
+  function peerProfileModal(id, fallbackName, p) {
+    const name = (p && p.name) || peerNames[id] || fallbackName;
+    const online = !!(p && p.online);
+    const dotStatus = online ? (p.status || "online") : "offline";
+    const photo = peerPhoto(id);
+    const hue = hueOf(name);
+    const avStyle = `linear-gradient(160deg, hsl(${hue} 70% 62%), hsl(${(hue + 32) % 360} 68% 48%))`;
+    const song = online && p ? p.listening : null;
+    const track = song && song.title ? (song.artist ? `${song.title} — ${song.artist}` : song.title) : "";
+    const statusText = track ? tr("status.listening", { song: track }) : statusLabel({ id, name, online, status: p ? p.status : "offline" });
+    openModal(`<div class="modal-head"><button class="modal-x" id="pp-x" title="${escapeAttr(tr("btn.close"))}">✕</button></div>
+      <div class="pp-head">
+        <span class="avatar xl${photo ? " has-photo" : ""}${online ? "" : " off"}" style="background:${avStyle}">${photo ? `<img src="${escapeAttr(photo)}" alt="${escapeAttr(name)}">` : escapeHtml(initials(name))}</span>
+        <div>
+          <h3 class="pp-name">${escapeHtml(name)}</h3>
+          <div class="pp-status"><span class="sq" style="background:var(--${dotStatus})"></span><span class="pp-status-text" title="${escapeAttr(track)}">${escapeHtml(statusText)}</span></div>
+        </div>
+      </div>
+      ${track ? `<div class="pp-song">
+        <span class="pp-art" id="pp-art">${MUSIC_NOTE_SVG}</span>
+        <div class="pp-song-meta">
+          <span class="pp-song-kicker">${escapeHtml(tr("pp.nowplaying"))}</span>
+          <span class="pp-song-title">${escapeHtml(song.title)}</span>
+          ${song.artist ? `<span class="pp-song-artist">${escapeHtml(song.artist)}</span>` : ""}
+        </div>
+      </div>` : ""}
+      ${p ? `
+      <div class="row-line"><span>${escapeHtml(tr("pp.device"))}</span><span>${escapeHtml(p.os)}</span></div>
+      <div class="row-line"><span>${escapeHtml(tr("pp.fp"))}</span><span class="mono">${escapeHtml(p.fp)}</span></div>
+      <div class="row-line"><span>${escapeHtml(tr("pp.addr"))}</span><span class="mono">${escapeHtml(p.addr)}</span></div>` : `
+      <div class="hint">${escapeHtml(tr("pp.offline"))}</div>`}
+      <div class="actions">
+        <button class="btn primary" id="pp-chat">${escapeHtml(tr("pp.message"))}</button>
+        ${online ? `<button class="btn" id="pp-call">${escapeHtml(tr("pp.call"))}</button>` : ""}
+        <button class="btn danger" id="pp-block">${escapeHtml(isBlocked(id) ? tr("menu.unblock") : tr("menu.block"))}</button>
+      </div>`);
+    if (track) {
+      // Foto album diambil saat panel dibuka; modal bisa saja sudah ditutup
+      // saat invoke selesai, jadi slot dicek ulang.
+      invoke("peer_art", { id }).then((src) => {
+        const slot = $("pp-art");
+        if (!src || !slot) return;
+        slot.classList.add("has-art");
+        slot.innerHTML = `<img src="${escapeAttr(src)}" alt="">`;
+      }).catch(() => {});
+    }
+    $("pp-x").onclick = closeModal;
+    $("pp-chat").onclick = () => { closeModal(); openThread(id); };
+    const callBtn = $("pp-call");
+    if (callBtn) callBtn.onclick = () => { closeModal(); window.DekatCall.startCall([id], name); };
+    $("pp-block").onclick = () => {
+      toggleBlock({ id, name });
+      closeModal();
+    };
+  }
+  // RenderHeader (top-level) juga membuka profil dari klik header.
+  window.threadInfoModal = threadInfoModal;
+  window.peerProfileModal = peerProfileModal;
 
   const openStatusMenu = (e) => {
     const r = e.currentTarget.getBoundingClientRect();

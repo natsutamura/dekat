@@ -4,6 +4,30 @@
 // Indonesia (`id`) dan Inggris (`en`).
 window.DEKAT_CHANGELOG = [
   {
+    version: "0.4.2",
+    date: "2026-12-11",
+    id: [
+      "Kunci aplikasi PIN di Pengaturan → Keamanan: PIN 4–6 angka, terkunci lagi setelah idle, dan terbuka begitu angka terakhir diketik.",
+      "“Lupa PIN?” di layar kunci: PIN tidak bisa dipulihkan, dengan jalan ke folder data Dekat atau mencopot app.",
+      "Teruskan pesan ke thread mana pun — DM ke grup, grup ke DM, grup ke grup — untuk teks, gambar, dan file, dengan label “Diteruskan”.",
+      "Pin chat dan Arsip di daftar chat: chat tersemat naik ke paling atas, chat diarsipkan pindah ke seksi “Diarsipkan”, keduanya tahan restart.",
+      "Status “Mendengarkan <lagu> — <artis>” dari pemutar di PC, lengkap dengan foto album di panel info user.",
+      "Kontak offline tetap menampilkan nama dan foto terakhir, dengan avatar abu-abu sebagai penanda.",
+      "Autostart benar-benar tersembunyi: saat Windows menyalakan Dekat, window tidak dibuka.",
+      "Perbaikan: kirim file ke grup benar-benar sampai ke room dan dialog pemilih file tidak terbuka berulang; pesan yang ditarik tidak muncul lagi setelah restart; hapus untuk semua ke kontak offline; avatar grup bulat; gambar di chat 30% lebih kecil.",
+    ],
+    en: [
+      "App lock PIN in Settings → Security: a 4–6 digit PIN, re-locks after idle, and unlocks as soon as the last digit is typed.",
+      "“Forgot PIN?” on the lock screen: the PIN cannot be recovered, with a shortcut to Dekat's data folder or to uninstall.",
+      "Forward messages to any thread — DM to group, group to DM, group to group — for text, images, and files, tagged “Forwarded”.",
+      "Pin and archive chats: pinned chats jump to the top, archived chats move to the “Archived” section, both survive a restart.",
+      "“Listening to <song> — <artist>” from the player on their PC, with album art in the user info panel.",
+      "Offline contacts keep their last name and photo, shown with a grey avatar.",
+      "Autostart is truly hidden: when Windows starts Dekat, no window opens.",
+      "Fixes: group file sending now really reaches the room and the file picker no longer reopens repeatedly; recalled messages stay gone after a restart; delete for everyone to offline contacts; round group avatars; chat images 30% smaller.",
+    ],
+  },
+  {
     version: "0.4.1",
     date: "2026-12-10",
     id: [

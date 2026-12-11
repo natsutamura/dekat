@@ -76,6 +76,10 @@ pub struct Peer {
     pub verified: bool,
     /// Avatar PNG base64 dari frame `Profile`, kalau peer mengirimnya.
     pub avatar: Option<String>,
+    /// Lagu yang sedang diputar peer, kalau dilaporkan.
+    pub listening: Option<Listening>,
+    /// Foto album lagu (`Frame::ListeningArt`), kalau peer mengirimnya.
+    pub listen_art: Option<ListeningArt>,
 }
 
 #[derive(Clone, Debug)]
@@ -100,6 +104,8 @@ pub enum Event {
         room_creator: String,
         /// Pesan yang dikutip (kalau ini balasan).
         reply_to: Option<ReplyRef>,
+        /// Pesan diteruskan dari percakapan lain; UI menampilkan "Diteruskan".
+        forwarded: bool,
     },
     /// Seseorang menambah/menghapus reaksi di sebuah pesan.
     Reaction {
@@ -165,6 +171,8 @@ pub enum Event {
         ts: u64,
         mine: bool,
         members: Option<Vec<String>>,
+        /// File hasil "Teruskan" dari pesan lain.
+        forwarded: bool,
     },
     /// Progres transfer (keluar atau masuk), dipakai UI buat progress bar.
     FileProgress {
@@ -275,6 +283,8 @@ struct Inner {
     peers: Mutex<HashMap<String, Peer>>,
     conns: Mutex<HashMap<String, mpsc::Sender<Frame>>>,
     outbox: Mutex<Vec<Outbox>>,
+    /// Foto album lagu sendiri, dikirim ke peer saat lagu berganti.
+    listen_art: Mutex<Option<ListeningArt>>,
     connecting: Mutex<HashSet<String>>,
     events: broadcast::Sender<Event>,
     files_dir: PathBuf,
@@ -348,6 +358,7 @@ impl Node {
             os: std::env::consts::OS.to_string(),
             port,
             status: Status::Online,
+            listening: None,
             ts: now_ms(),
         }));
 
@@ -363,6 +374,7 @@ impl Node {
             peers: Mutex::new(HashMap::new()),
             conns: Mutex::new(HashMap::new()),
             outbox: Mutex::new(load_outbox(&cfg.data_dir)),
+            listen_art: Mutex::new(None),
             connecting: Mutex::new(HashSet::new()),
             events,
             files_dir: cfg.files_dir.clone().unwrap_or_else(|| cfg.data_dir.join("files")),
@@ -470,10 +482,81 @@ impl Node {
     /// Ubah status presence sendiri dan sebarkan langsung ke peer yang terhubung.
     pub fn set_status(&self, status: Status) {
         self.0.announce.lock().unwrap().status = status;
+        self.broadcast_presence();
+    }
+
+    /// Laporkan lagu yang sedang diputar (atau `None` kalau berhenti).
+    /// Status online/idle/dnd tidak berubah; header peer hanya menulis
+    /// "Mendengarkan …" sebagai ganti label statusnya.
+    pub fn set_listening(&self, listening: Option<Listening>) {
+        {
+            let mut a = self.0.announce.lock().unwrap();
+            if a.listening == listening {
+                return;
+            }
+            a.listening = listening;
+        }
+        self.broadcast_presence();
+    }
+
+    /// Simpan foto album lagu sendiri lalu kabari peer yang terhubung.
+    ///
+    /// Dikirim sebagai frame sendiri, bukan menumpang `Presence`, supaya
+    /// heartbeat presence tidak membawa puluhan KB tiap kali. `None` atau art
+    /// tanpa data berarti hapus art (lagu berhenti / berganti tanpa thumbnail).
+    pub fn set_listening_art(&self, art: Option<ListeningArt>) {
+        let art = art.filter(|a| !a.is_empty());
+        {
+            let mut cur = self.0.listen_art.lock().unwrap();
+            if *cur == art {
+                return;
+            }
+            *cur = art;
+        }
+        let frame = self.listen_art_frame();
+        for tx in self.0.conns.lock().unwrap().values() {
+            let _ = tx.try_send(frame.clone());
+        }
+    }
+
+    /// Foto album terakhir dari peer ini, untuk panel info user.
+    pub fn peer_listen_art(&self, id: &str) -> Option<ListeningArt> {
+        self.0
+            .peers
+            .lock()
+            .unwrap()
+            .get(id)
+            .and_then(|p| p.listen_art.clone())
+    }
+
+    fn listen_art_frame(&self) -> Frame {
+        let art = self.0.listen_art.lock().unwrap().clone().unwrap_or_default();
+        Frame::ListeningArt {
+            id: self.0.id.clone(),
+            title: art.title,
+            artist: art.artist,
+            mime: art.mime,
+            data: art.data,
+            ts: now_ms(),
+        }
+    }
+
+    /// Kirim art yang sedang berlaku ke satu peer (dipakai saat konek baru).
+    fn send_listen_art_to(&self, peer_id: &str) {
+        let frame = self.listen_art_frame();
+        if let Some(tx) = self.0.conns.lock().unwrap().get(peer_id) {
+            let _ = tx.try_send(frame);
+        }
+    }
+
+    fn broadcast_presence(&self) {
+        let a = self.0.announce.lock().unwrap();
         let frame = Frame::Presence {
             id: self.0.id.clone(),
-            status,
+            status: a.status,
+            listening: a.listening.clone(),
         };
+        drop(a);
         for tx in self.0.conns.lock().unwrap().values() {
             let _ = tx.try_send(frame.clone());
         }
@@ -495,6 +578,18 @@ impl Node {
         Ok(msg_id)
     }
 
+    /// Seperti [`Self::send_text_reply`], dengan tanda "Diteruskan".
+    pub fn send_text_reply_forwarded(
+        &self,
+        to: &str,
+        body: &str,
+        reply_to: Option<ReplyRef>,
+        forwarded: bool,
+    ) -> Result<String> {
+        let (msg_id, _queued) = self.send_text_reply_queued_fw(to, body, reply_to, forwarded)?;
+        Ok(msg_id)
+    }
+
     /// Seperti [`Self::send_text_reply`], tapi mengembalikan `queued`: `true`
     /// berarti peer sedang offline dan pesan dititipkan di outbox — akan
     /// terkirim otomatis begitu peer muncul.
@@ -504,8 +599,28 @@ impl Node {
         body: &str,
         reply_to: Option<ReplyRef>,
     ) -> Result<(String, bool)> {
-        let (msg_id, ts, queued) =
-            self.dispatch(vec![to.to_string()], to.to_string(), body, None, reply_to.clone())?;
+        self.send_text_reply_queued_fw(to, body, reply_to, false)
+    }
+
+    /// Seperti [`Self::send_text_reply_queued`], dengan tanda "Diteruskan".
+    pub fn send_text_reply_queued_fw(
+        &self,
+        to: &str,
+        body: &str,
+        reply_to: Option<ReplyRef>,
+        forwarded: bool,
+    ) -> Result<(String, bool)> {
+        let (msg_id, ts, queued) = self.dispatch_named(
+            vec![to.to_string()],
+            to.to_string(),
+            body,
+            None,
+            "",
+            "",
+            reply_to.clone(),
+            false,
+            forwarded,
+        )?;
         self.emit(Event::Text {
             id: msg_id.clone(),
             from: self.0.id.clone(),
@@ -518,6 +633,7 @@ impl Node {
             room_name: String::new(),
             room_creator: String::new(),
             reply_to,
+            forwarded,
         });
         Ok((msg_id, queued))
     }
@@ -567,6 +683,29 @@ impl Node {
         room_creator: &str,
         reply_to: Option<ReplyRef>,
     ) -> Result<(String, String)> {
+        self.send_group_room_forwarded(
+            room_id,
+            members,
+            body,
+            room_name,
+            room_creator,
+            reply_to,
+            false,
+        )
+    }
+
+    /// Kirim pesan ke grup, opsional dengan tanda "Diteruskan".
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_group_room_forwarded(
+        &self,
+        room_id: &str,
+        members: &[String],
+        body: &str,
+        room_name: &str,
+        room_creator: &str,
+        reply_to: Option<ReplyRef>,
+        forwarded: bool,
+    ) -> Result<(String, String)> {
         let room = room_id.to_string();
         let (msg_id, ts, _queued) = self.dispatch_named(
             members.to_vec(),
@@ -577,6 +716,7 @@ impl Node {
             room_creator,
             reply_to.clone(),
             true,
+            forwarded,
         )?;
         self.emit(Event::Text {
             id: msg_id.clone(),
@@ -590,6 +730,7 @@ impl Node {
             room_name: room_name.to_string(),
             room_creator: room_creator.to_string(),
             reply_to,
+            forwarded,
         });
         let _ = ts;
         Ok((room, msg_id))
@@ -644,7 +785,14 @@ impl Node {
                 }
                 Ok(())
             }
-            None => self.send_to(to, frame),
+            None => {
+                // DM: kalau peer sedang offline, titipkan frame hapus ke outbox
+                // supaya tombstones tetap sampai begitu peer online lagi.
+                if self.send_to(to, frame.clone()).is_err() {
+                    self.queue_outgoing(to, frame);
+                }
+                Ok(())
+            }
         }
     }
 
@@ -768,8 +916,25 @@ impl Node {
     pub async fn send_file_many(
         &self,
         targets: &[String],
+        room: Option<&str>,
+        members: Option<Vec<String>>,
         path: &Path,
         timeout_secs: u64,
+    ) -> Result<String> {
+        self.send_file_many_forwarded(targets, room, members, path, timeout_secs, false)
+            .await
+    }
+
+    /// Varian `send_file_many` yang menandai file sebagai hasil "Teruskan",
+    /// jadi penerima melihat label "Diteruskan" di atas lampirannya.
+    pub async fn send_file_many_forwarded(
+        &self,
+        targets: &[String],
+        room: Option<&str>,
+        members: Option<Vec<String>>,
+        path: &Path,
+        timeout_secs: u64,
+        forwarded: bool,
     ) -> Result<String> {
         if targets.is_empty() {
             bail!("tidak ada penerima");
@@ -777,7 +942,10 @@ impl Node {
         let mut first: Option<String> = None;
         let mut errors: Vec<String> = Vec::new();
         for t in targets {
-            match self.send_file(t, path, timeout_secs).await {
+            match self
+                .send_file_tagged(t, room, members.clone(), path, timeout_secs, forwarded)
+                .await
+            {
                 Ok(id) => {
                     if first.is_none() {
                         first = Some(id);
@@ -802,6 +970,23 @@ impl Node {
     }
 
     pub async fn send_file(&self, to: &str, path: &Path, timeout_secs: u64) -> Result<String> {
+        self.send_file_tagged(to, None, None, path, timeout_secs, false)
+            .await
+    }
+
+    /// Kirim file dengan tujuan tercatat di frame bisa berbeda dari peer yang
+    /// dihubungi: di grup, `room` = `#…` dan `members` = daftar anggota, supaya
+    /// penerima menaruh file itu di thread grup, bukan DM dengan pengirim.
+    pub async fn send_file_tagged(
+        &self,
+        to: &str,
+        room: Option<&str>,
+        members: Option<Vec<String>>,
+        path: &Path,
+        timeout_secs: u64,
+        forwarded: bool,
+    ) -> Result<String> {
+        let to_field = room.unwrap_or(to).to_string();
         let meta = FileTransfer::prepare(path)?;
         let tx = self
             .0
@@ -826,13 +1011,14 @@ impl Node {
             id: msg_id.clone(),
             from: self.0.id.clone(),
             from_name: self.name(),
-            to: to.to_string(),
+            to: to_field.clone(),
             name: meta.name.clone(),
             size: meta.size,
             sha256: meta.sha256.clone(),
             chunks: meta.chunks,
             ts,
-            members: None,
+            members: members.clone(),
+            forwarded,
         };
         if tx.send(offer).await.is_err() {
             self.0.pending_accept.lock().unwrap().remove(&msg_id);
@@ -873,12 +1059,13 @@ impl Node {
             id: msg_id.clone(),
             from: self.0.id.clone(),
             from_name: self.name(),
-            to: to.to_string(),
+            to: to_field,
             name: meta.name.clone(),
             size: meta.size,
             ts,
             mine: true,
-            members: None,
+            members,
+            forwarded,
         });
 
         // stream: kirim potongan lewat kanal writer koneksi
@@ -1046,12 +1233,13 @@ impl Node {
         members: Option<Vec<String>>,
         reply_to: Option<ReplyRef>,
     ) -> Result<(String, u64, bool)> {
-        self.dispatch_named(targets, to_field, body, members, "", "", reply_to, false)
+        self.dispatch_named(targets, to_field, body, members, "", "", reply_to, false, false)
     }
 
     /// Sama seperti `dispatch`, tapi menyertakan nama grup di frame.
     /// Mengembalikan `(msg_id, ts, queued)` — `queued` true kalau pesan disimpan
     /// di outbox karena peer DM sedang offline.
+    #[allow(clippy::too_many_arguments)]
     fn dispatch_named(
         &self,
         targets: Vec<String>,
@@ -1062,6 +1250,7 @@ impl Node {
         room_creator: &str,
         reply_to: Option<ReplyRef>,
         allow_empty: bool,
+        forwarded: bool,
     ) -> Result<(String, u64, bool)> {
         let msg_id = new_msg_id();
         let ts = now_ms();
@@ -1076,6 +1265,7 @@ impl Node {
             room_name: room_name.to_string(),
             room_creator: room_creator.to_string(),
             reply_to,
+            forwarded,
         };
         let broadcast = targets.len() == 1 && targets[0] == BROADCAST;
         let (senders, offline): (Vec<mpsc::Sender<Frame>>, Vec<String>) = {
@@ -1150,11 +1340,13 @@ impl Node {
             }
             None => retry = pending,
         }
-        if !retry.is_empty() {
-            let mut q = self.0.outbox.lock().unwrap();
-            q.extend(retry);
-            save_outbox(&self.0.data_dir, &q);
-        }
+        // Simpan selalu, termasuk saat semua frame berhasil terkirim. Kalau
+        // penyimpanan hanya terjadi ketika ada yang gagal, outbox.json di disk
+        // tetap memuat frame yang sudah terkirim: setiap app dijalankan ulang
+        // pesan itu dikirim lagi, sehingga pesan yang sudah dihapus hidup lagi.
+        let mut q = self.0.outbox.lock().unwrap();
+        q.extend(retry);
+        save_outbox(&self.0.data_dir, &q);
     }
 
     /// Jumlah pesan tertunda untuk satu peer (dipakai tes & status UI).
@@ -1180,6 +1372,24 @@ impl Node {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Buang frame pesan yang masih antre di outbox untuk `message_id`.
+    /// Dipakai saat pesan yang belum pernah terkirim dihapus untuk semua:
+    /// kalau tidak dibuang, frame-nya tetap dikirim saat peer online nanti.
+    /// Mengembalikan `true` kalau memang ada yang dibuang.
+    pub fn drop_queued_message(&self, message_id: &str) -> bool {
+        let mut q = self.0.outbox.lock().unwrap();
+        let before = q.len();
+        q.retain(|e| match &e.frame {
+            Frame::Text { id, .. } => id != message_id,
+            _ => true,
+        });
+        let dropped = q.len() != before;
+        if dropped {
+            save_outbox(&self.0.data_dir, &q);
+        }
+        dropped
     }
 
     /// Tandai pesan yang masih antre di outbox. Dipakai saat pesan dibaca dari
@@ -1353,6 +1563,9 @@ impl Node {
             verified: false,
             // Announce tidak membawa avatar; diisi nanti oleh frame Profile.
             avatar: None,
+            listening: a.listening.clone(),
+            // Art datang lewat frame ListeningArt, bukan announce.
+            listen_art: None,
         };
         let (is_new, status_changed) = self.upsert_peer(peer.clone());
         if is_new {
@@ -1384,10 +1597,12 @@ impl Node {
         match peers.get_mut(&p.id) {
             Some(old) => {
                 let was_online = old.online;
-                let status_changed = old.status != p.status || !was_online;
+                let status_changed =
+                    old.status != p.status || !was_online || old.listening != p.listening;
                 old.last_seen = p.last_seen;
                 old.online = true;
                 old.status = p.status;
+                old.listening = p.listening;
                 if !p.name.is_empty() {
                     old.name = p.name;
                     old.fp = p.fp;
@@ -1573,6 +1788,9 @@ impl Node {
         self.emit(Event::PeerConnected(pid.clone()));
         // Peer ini baru online — titipan pesan yang menunggu langsung dikirim.
         self.flush_outbox(&pid);
+        // Foto album lagu yang sedang diputar ikut dikirim, supaya peer baru
+        // tidak perlu menunggu lagu berganti untuk melihat art-nya.
+        self.send_listen_art_to(&pid);
 
         // `wr` (WriteHalf) dipindah ke task penulis; `rd` tetap di sini.
         let writer = tokio::spawn(async move {
@@ -1603,6 +1821,8 @@ impl Node {
             verified,
             // Avatar dari frame Profile yang ditukar setelah Auth.
             avatar: peer_avatar,
+            listening: None,
+            listen_art: None,
         };
         let (is_new, status_changed) = self.upsert_peer(peer.clone());
         if is_new {
@@ -1642,6 +1862,7 @@ impl Node {
             Frame::Typing { from, .. } if from.as_str() != conn_peer => return Ok(()),
             Frame::Read { from, .. } if from.as_str() != conn_peer => return Ok(()),
             Frame::Presence { id, .. } if id.as_str() != conn_peer => return Ok(()),
+            Frame::ListeningArt { id, .. } if id.as_str() != conn_peer => return Ok(()),
             Frame::FileOffer { from, .. } if from.as_str() != conn_peer => return Ok(()),
             Frame::CallOffer { from, .. } if from.as_str() != conn_peer => return Ok(()),
             Frame::CallAnswer { from, .. } if from.as_str() != conn_peer => return Ok(()),
@@ -1677,6 +1898,7 @@ impl Node {
                 room_name,
                 room_creator,
                 reply_to,
+                forwarded,
             } => {
                 let for_me = to == BROADCAST
                     || to == self.0.id
@@ -1696,6 +1918,7 @@ impl Node {
                         room_name,
                         room_creator,
                         reply_to,
+                        forwarded,
                     );
                     return Ok(());
                 }
@@ -1736,6 +1959,7 @@ impl Node {
                     room_name,
                     room_creator,
                     reply_to,
+                    forwarded,
                 });
                 let ack = Frame::Ack { id, ts: now_ms() };
                 if let Some(tx) = self.0.conns.lock().unwrap().get(&from).cloned() {
@@ -1852,6 +2076,7 @@ impl Node {
                 chunks,
                 ts,
                 members,
+                forwarded,
             } => {
                 // Jangan terima file dari peer yang diblokir sama sekali.
                 if self.is_blocked(&from) {
@@ -1880,7 +2105,10 @@ impl Node {
                     crate::files::FileContext {
                         from: from.clone(),
                         from_name: from_name.clone(),
-                        to: self.0.id.clone(),
+                        // Grup: tujuan di frame adalah id room, dan itu yang
+                        // harus ikut ke FileReceived supaya penerima menaruh
+                        // file di thread grup — bukan DM dengan pengirim.
+                        to: if crate::proto::is_room(&to) { to.clone() } else { self.0.id.clone() },
                         members: members.clone(),
                         ts,
                     },
@@ -1923,6 +2151,7 @@ impl Node {
                         ts,
                         mine: false,
                         members,
+                        forwarded,
                     });
                 }
             }
@@ -2075,12 +2304,24 @@ impl Node {
                     reason,
                 });
             }
-            Frame::Presence { id, status } => {
+            Frame::Presence { id, status, listening } => {
                 if let Some(p) = self.0.peers.lock().unwrap().get_mut(&id) {
                     p.status = status;
+                    p.listening = listening;
                     p.last_seen = now_ms();
                 }
                 self.emit(Event::PeerStatus { id, status });
+            }
+            Frame::ListeningArt { id, title, artist, mime, data, .. } => {
+                let art = if data.is_empty() {
+                    None
+                } else {
+                    Some(ListeningArt { title, artist, mime, data })
+                };
+                if let Some(p) = self.0.peers.lock().unwrap().get_mut(&id) {
+                    p.listen_art = art;
+                    p.last_seen = now_ms();
+                }
             }
         }
         Ok(())
@@ -2124,6 +2365,7 @@ mod tests {
             room_name: String::new(),
             room_creator: String::new(),
             reply_to: None,
+            forwarded: false,
         };
         b.handle_frame(spoof, "attacker00000000").await.unwrap();
         assert!(
@@ -2144,6 +2386,7 @@ mod tests {
             room_name: String::new(),
             room_creator: String::new(),
             reply_to: None,
+            forwarded: false,
         };
         b.handle_frame(asli, "attacker00000000").await.unwrap();
         match tokio::time::timeout(std::time::Duration::from_secs(1), ev.recv())

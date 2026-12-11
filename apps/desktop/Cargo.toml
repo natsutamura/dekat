@@ -24,3 +24,8 @@ png = "0.18.1"
 qrcode = "0.15.0"
 # Cek & unduh update langsung dari GitHub Releases (tanpa plugin updater).
 ureq = { version = "2", features = ["json"] }
+
+# Media session Windows (SMTC) untuk status "Mendengarkan …".
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Foundation", "Media", "Media_Control", "Storage_Streams"] }
+windows-future = "0.3"

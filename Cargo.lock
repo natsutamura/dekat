@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "dekat-cli"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "dekat-core",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "dekat-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -937,7 +937,7 @@ dependencies = [
 
 [[package]]
 name = "dekat-desktop"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "arboard",
@@ -955,6 +955,8 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tokio",
  "ureq",
+ "windows",
+ "windows-future",
 ]
 
 [[package]]

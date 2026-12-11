@@ -4,10 +4,11 @@
 //! Tidak butuh jaringan luar — semua lewat loopback.
 
 use base64::Engine as _;
+use dekat_core::proto::{Listening, ListeningArt};
 use dekat_core::{Config, Event, Node, Store, StoredMessage, Thread};
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Duration,
 };
 use tokio::time::timeout;
@@ -126,6 +127,89 @@ async fn dm_ke_peer_offline_masuk_antrean_lalu_tersampaikan() {
     .expect("A tidak menerima ack untuk pesan tertunda");
     assert_eq!(acked, msg_id);
     assert_eq!(a.outbox_len(b.id()), 0, "outbox harus kosong setelah flush");
+}
+
+#[tokio::test]
+async fn antrean_terkirim_bersih_dari_outbox_json() {
+    // A menitipkan pesan untuk B yang offline, lalu B online. Setelah terkirim,
+    // outbox.json harus bersih: kalau tidak, setiap app dijalankan ulang pesan
+    // itu dikirim lagi dan pesan yang sudah dihapus muncul kembali di peer.
+    let a = Node::start(cfg("qsa")).await.unwrap();
+    let b = Node::start(cfg("qsb")).await.unwrap();
+    let mut ev_b = b.subscribe();
+
+    let (msg_id, queued) = a.send_text_reply_queued(b.id(), "sekali saja", None).unwrap();
+    assert!(queued, "pesan harus masuk antrean");
+    let outbox = a.data_dir().join("outbox.json");
+    let isi = std::fs::read_to_string(&outbox).unwrap();
+    assert!(isi.contains(&msg_id), "frame pesan harus ada di outbox.json");
+
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), b.port());
+    let a2 = a.clone();
+    tokio::spawn(async move {
+        let _ = a2.connect_peer(addr).await;
+    });
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::Text { mine: false, .. }) = ev_b.recv().await {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("B tidak menerima pesan tertunda");
+
+    assert_eq!(a.outbox_len(b.id()), 0, "outbox in-memory harus kosong");
+    let isi = std::fs::read_to_string(&outbox).unwrap();
+    assert!(
+        !isi.contains(&msg_id),
+        "outbox.json masih memuat frame yang sudah terkirim: {isi}"
+    );
+}
+
+#[tokio::test]
+async fn hapus_pesan_antrean_tidak_terkirim_kemudian() {
+    // A dan B belum tersambung: pesan A dititipkan di outbox.
+    let a = Node::start(cfg("qda")).await.unwrap();
+    let b = Node::start(cfg("qdb")).await.unwrap();
+    let mut ev_b = b.subscribe();
+
+    let (msg_id, queued) = a.send_text_reply_queued(b.id(), "jangan dikirim", None).unwrap();
+    assert!(queued, "pesan harus masuk antrean");
+    assert_eq!(a.outbox_len(b.id()), 1);
+
+    // Dihapus untuk semua saat masih antre → frame-nya dibuang dari outbox.
+    assert!(
+        a.drop_queued_message(&msg_id),
+        "frame pesan antrean harus dibuang"
+    );
+    assert_eq!(a.outbox_len(b.id()), 0, "outbox harus kosong setelah dibuang");
+
+    // B online belakangan: pesan yang sudah dihapus tidak boleh muncul.
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), b.port());
+    let a2 = a.clone();
+    tokio::spawn(async move {
+        let _ = a2.connect_peer(addr).await;
+    });
+    let got = timeout(Duration::from_millis(1200), async {
+        loop {
+            if let Ok(Event::Text { body, .. }) = ev_b.recv().await {
+                return body;
+            }
+        }
+    })
+    .await;
+    assert!(got.is_err(), "pesan yang dihapus tetap terkirim: {got:?}");
+}
+
+#[tokio::test]
+async fn hapus_untuk_semua_dm_offline_dititipkan_di_outbox() {
+    let a = Node::start(cfg("qea")).await.unwrap();
+    let b = Node::start(cfg("qeb")).await.unwrap();
+    // Peer belum tersambung: frame hapus tidak boleh gagal, cukup dititipkan.
+    a.send_delete_message(b.id(), "m-tidak-ada", None).unwrap();
+    assert_eq!(a.outbox_len(b.id()), 1, "frame hapus harus masuk antrean");
 }
 
 #[tokio::test]
@@ -864,7 +948,10 @@ async fn kirim_file_ke_dua_peer_sekaligus() {
     let sha = dekat_core::files::sha256_file(&src).unwrap();
 
     let targets = vec![b.id().to_string(), c.id().to_string()];
-    let id = a.send_file_many(&targets, &src, 30).await.expect("kirim ke dua peer gagal");
+    let id = a
+        .send_file_many(&targets, None, None, &src, 30)
+        .await
+        .expect("kirim ke dua peer gagal");
     assert!(!id.is_empty());
 
     // Kedua penerima harus punya file dengan sha yang sama.
@@ -885,6 +972,101 @@ async fn kirim_file_ke_dua_peer_sekaligus() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert!(found, "peer {nama} tidak menerima file utuh");
+    }
+}
+
+/// File yang dikirim ke grup harus membawa id room di `FileReceived`, supaya
+/// penerima menaruhnya di thread grup — bukan DM dengan pengirim.
+#[tokio::test]
+async fn file_grup_ditandai_dengan_id_room() {
+    let (a, b) = pair().await;
+    let members = vec![a.id().to_string(), b.id().to_string()];
+    let (room, _) = a.send_group_named(&members, "halo", "Grup Uji").unwrap();
+    let mut ev = b.subscribe();
+
+    let src = tmp_dir("file-grup").join("foto.png");
+    std::fs::write(&src, vec![7u8; 70_000]).unwrap();
+    let targets = vec![b.id().to_string()];
+    a.send_file_many(&targets, Some(&room), Some(members.clone()), &src, 30)
+        .await
+        .expect("kirim file ke grup gagal");
+
+    let got = timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(Event::FileReceived {
+                to,
+                name,
+                members: m,
+                ..
+            }) = ev.recv().await
+            {
+                if name == "foto.png" {
+                    return (to, m.map(|x| x.len()).unwrap_or(0));
+                }
+            }
+        }
+    })
+    .await
+    .expect("B tidak menerima file grup");
+
+    assert_eq!(got.0, room, "FileReceived harus membawa id room grup");
+    assert_eq!(got.1, 2, "daftar anggota grup harus ikut di FileReceived");
+}
+
+/// File besar (17 MB, seperti file desain) ke dua anggota grup sekaligus harus
+/// utuh di keduanya — jalur yang dipakai tombol lampiran maupun drag & drop.
+#[tokio::test]
+async fn file_grup_besar_utuh_di_dua_anggota() {
+    let a = Node::start(cfg("a")).await.unwrap();
+    let b = Node::start(cfg("b")).await.unwrap();
+    let c = Node::start(cfg("c")).await.unwrap();
+    for peer in [&b, &c] {
+        let x = a.clone();
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), peer.port());
+        tokio::spawn(async move {
+            let _ = x.connect_peer(addr).await;
+        });
+    }
+    for _ in 0..80 {
+        if a.is_connected(b.id()) && a.is_connected(c.id()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(a.is_connected(b.id()) && a.is_connected(c.id()));
+
+    let members = vec![
+        a.id().to_string(),
+        b.id().to_string(),
+        c.id().to_string(),
+    ];
+    let (room, _) = a.send_group_named(&members, "file besar", "Grup Uji").unwrap();
+
+    let isi: Vec<u8> = (0..17_400_000u32).map(|i| (i % 251) as u8).collect();
+    let src = tmp_dir("file-grup-besar").join("model.stl");
+    std::fs::write(&src, &isi).unwrap();
+    let sha_src = dekat_core::files::sha256_file(&src).unwrap();
+
+    let targets = vec![b.id().to_string(), c.id().to_string()];
+    let mut ev_b = b.subscribe();
+    let mut ev_c = c.subscribe();
+    a.send_file_many(&targets, Some(&room), Some(members.clone()), &src, 30)
+        .await
+        .expect("kirim file besar ke grup gagal");
+
+    for (nama, ev) in [("B", &mut ev_b), ("C", &mut ev_c)] {
+        let want = sha_src.clone();
+        let got = timeout(Duration::from_secs(60), async {
+            loop {
+                if let Ok(Event::FileReceived { name, path, .. }) = ev.recv().await {
+                    if name == "model.stl" {
+                        return dekat_core::files::sha256_file(Path::new(&path)).unwrap();
+                    }
+                }
+            }
+        })
+        .await;
+        assert_eq!(got.ok(), Some(want), "{nama} menerima file besar yang tidak utuh");
     }
 }
 
@@ -989,6 +1171,8 @@ async fn pesan_antre_tetap_menunggu_setelah_thread_dibuka_ulang() {
             unread: 0,
             manual_unread: false,
             preview: String::new(),
+            pinned: false,
+            archived: false,
         })
         .unwrap();
 
@@ -1008,7 +1192,9 @@ async fn pesan_antre_tetap_menunggu_setelah_thread_dibuka_ulang() {
             attachment: None,
             reply_to: None,
             reactions: Vec::new(),
+            deleted: false,
             queued: false,
+            forwarded: false,
         })
         .unwrap();
 
@@ -1041,4 +1227,158 @@ async fn pesan_antre_tetap_menunggu_setelah_thread_dibuka_ulang() {
     let mut msgs = store.messages(b.id(), 50).unwrap();
     a.mark_queued(&mut msgs);
     assert!(!msgs[0].queued, "setelah terkirim status antre harus hilang");
+}
+
+/// Fitur Teruskan: penanda "Diteruskan" harus ikut sampai ke penerima,
+/// dan pesan biasa tidak boleh ikut bertanda.
+#[tokio::test]
+async fn pesan_diteruskan_ditandai_sampai_ke_peer() {
+    let (a, b) = pair().await;
+    let mut ev = b.subscribe();
+
+    a.send_text(b.id(), "biasa").expect("kirim biasa gagal");
+    let biasa = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::Text { body, mine: false, forwarded, .. }) = ev.recv().await {
+                break (body, forwarded);
+            }
+        }
+    })
+    .await
+    .expect("pesan biasa tidak sampai");
+    assert_eq!(biasa.0, "biasa");
+    assert!(!biasa.1, "pesan biasa tidak boleh bertanda diteruskan");
+
+    a.send_text_reply_queued_fw(b.id(), "diteruskan", None, true)
+        .expect("kirim teruskan gagal");
+    let fw = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::Text { body, mine: false, forwarded, .. }) = ev.recv().await {
+                break (body, forwarded);
+            }
+        }
+    })
+    .await
+    .expect("pesan diteruskan tidak sampai");
+    assert_eq!(fw.0, "diteruskan");
+    assert!(fw.1, "penanda diteruskan hilang di penerima");
+}
+
+/// Fitur Teruskan lintas jenis thread: DM → grup tetap membawa penanda
+/// dan tetap masuk ke room grup, bukan ke DM masing-masing anggota.
+#[tokio::test]
+async fn pesan_diteruskan_dari_dm_ke_grup_bertanda() {
+    let (a, b) = pair().await;
+    let mut ev = b.subscribe();
+
+    let members = vec![a.id().to_string(), b.id().to_string()];
+    a.send_group_room_forwarded(
+        "#g-fwd",
+        &members,
+        "hasil teruskan",
+        "Grup Tes",
+        a.id(),
+        None,
+        true,
+    )
+    .expect("teruskan ke grup gagal");
+
+    let got = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::Text { body, to, forwarded, .. }) = ev.recv().await {
+                break (body, to, forwarded);
+            }
+        }
+    })
+    .await
+    .expect("pesan grup hasil teruskan tidak sampai");
+
+    assert_eq!(got.0, "hasil teruskan");
+    assert_eq!(got.1, "#g-fwd", "hasil teruskan harus jatuh ke room grup");
+    assert!(got.2, "penanda diteruskan hilang di grup");
+}
+
+
+#[tokio::test]
+async fn status_mendengarkan_sampai_ke_peer_lalu_hilang() {
+    let (a, b) = pair().await;
+    let lagu = Listening {
+        title: "Evaluasi".into(),
+        artist: "Hindia".into(),
+    };
+    a.set_listening(Some(lagu.clone()));
+
+    let seen = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(l) = b
+                .peers()
+                .into_iter()
+                .find(|p| p.id == a.id())
+                .and_then(|p| p.listening)
+            {
+                return l;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("B tidak melihat status mendengarkan A");
+    assert_eq!(seen, lagu);
+
+    a.set_listening(None);
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let hilang = b
+                .peers()
+                .into_iter()
+                .find(|p| p.id == a.id())
+                .map(|p| p.listening.is_none())
+                .unwrap_or(false);
+            if hilang {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("status mendengarkan tidak hilang setelah lagu berhenti");
+}
+
+#[tokio::test]
+async fn foto_album_lagu_sampai_ke_peer_dan_terganti() {
+    let (a, b) = pair().await;
+    let art = ListeningArt {
+        title: "Evaluasi".into(),
+        artist: "Hindia".into(),
+        mime: "image/jpeg".into(),
+        data: "aGVsbG8=".into(),
+    };
+
+    // A memutar lagu dengan art; B harus melihatnya di peer A.
+    a.set_listening_art(Some(art.clone()));
+    let seen = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(x) = b.peer_listen_art(&a.id()) {
+                return x;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("B tidak melihat foto album dari A");
+    assert_eq!(seen, art);
+
+    // Lagu berganti tanpa thumbnail: art lama harus terganti, bukan nyangkut.
+    a.set_listening_art(Some(ListeningArt::default()));
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let hilang = b.peer_listen_art(&a.id()).is_none();
+            if hilang {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("foto album lama tidak terhapus setelah lagu berganti");
 }

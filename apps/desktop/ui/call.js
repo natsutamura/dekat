@@ -684,9 +684,13 @@
     // Penelepon yang membatalkan saat masih dering tidak mengirim event apa pun
     // ke sini, jadi layar ditutup sendiri kalau tidak dijawab.
     S.ringTimer = setTimeout(() => closeIncomingPopup(), 45000);
+    // Dering berulang selama layar panggilan tampil; berhenti saat diterima,
+    // ditolak, atau panggilan batal. Status DND / popup dimatikan = tanpa dering.
+    if (window.dekatSoundAllowed && window.dekatSoundAllowed()) playSound("ring");
   }
 
   function closeIncomingPopup() {
+    if (window.dekatSoundAllowed && window.dekatSoundAllowed()) stopSound("ring");
     if (S.ringTimer) {
       clearTimeout(S.ringTimer);
       S.ringTimer = null;

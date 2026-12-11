@@ -21,7 +21,9 @@ CREATE TABLE IF NOT EXISTS messages (
     mine       INTEGER NOT NULL DEFAULT 0,
     delivered  INTEGER NOT NULL DEFAULT 0,
     read       INTEGER NOT NULL DEFAULT 0,
-    reply_json TEXT NOT NULL DEFAULT ''
+    reply_json TEXT NOT NULL DEFAULT '',
+    deleted    INTEGER NOT NULL DEFAULT 0,
+    forwarded  INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS messages_thread_ts ON messages(thread_id, ts);
 
@@ -35,7 +37,9 @@ CREATE TABLE IF NOT EXISTS threads (
     last_ts       INTEGER NOT NULL DEFAULT 0,
     unread        INTEGER NOT NULL DEFAULT 0,
     manual_unread INTEGER NOT NULL DEFAULT 0,
-    preview       TEXT NOT NULL DEFAULT ''
+    preview       TEXT NOT NULL DEFAULT '',
+    pinned        INTEGER NOT NULL DEFAULT 0,
+    archived      INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -85,6 +89,13 @@ pub struct StoredMessage {
     /// Reaksi emoji yang tersimpan untuk pesan ini.
     #[serde(default)]
     pub reactions: Vec<Reaction>,
+    /// Pesan sudah dihapus untuk semua orang — UI menampilkan placeholder
+    /// "Pesan ini dihapus" dengan isi/lampiran tidak lagi dipakai.
+    #[serde(default)]
+    pub deleted: bool,
+    /// Pesan diteruskan dari percakapan lain ("Diteruskan").
+    #[serde(default)]
+    pub forwarded: bool,
     /// Masih menunggu peer online (frame-nya ada di outbox). Tidak disimpan di
     /// DB — diisi saat pesan dibaca, dari outbox node.
     #[serde(default)]
@@ -128,6 +139,12 @@ pub struct Thread {
     pub unread: i64,
     pub manual_unread: bool,
     pub preview: String,
+    /// Chat disematkan ke bagian atas daftar.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Chat dipindah ke arsip, keluar dari daftar utama.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 impl Default for Thread {
@@ -143,12 +160,54 @@ impl Default for Thread {
             unread: 0,
             manual_unread: false,
             preview: String::new(),
+            pinned: false,
+            archived: false,
         }
     }
 }
 
 pub struct Store {
     db: Mutex<Connection>,
+}
+
+/// Petakan satu baris hasil JOIN messages+attachments ke [`StoredMessage`].
+fn row_to_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredMessage> {
+    let file_name: Option<String> = r.get(9)?;
+    let deleted = r.get::<_, i64>(15)? != 0;
+    let attachment = match file_name {
+        Some(name) if !deleted => Some(Attachment {
+            name,
+            size: r.get::<_, i64>(10)? as u64,
+            path: r.get(11)?,
+            sha256: r.get(12)?,
+            mime: r.get(13)?,
+        }),
+        // Baris lampiran tetap ada tapi pesannya tombstone: jangan tampilkan.
+        _ => None,
+    };
+    let reply_json: String = r.get(14)?;
+    let reply_to = if reply_json.is_empty() {
+        None
+    } else {
+        serde_json::from_str::<ReplyRef>(&reply_json).ok()
+    };
+    Ok(StoredMessage {
+        id: r.get(0)?,
+        thread_id: r.get(1)?,
+        from_id: r.get(2)?,
+        from_name: r.get(3)?,
+        body: r.get(4)?,
+        ts: r.get::<_, i64>(5)? as u64,
+        mine: r.get::<_, i64>(6)? != 0,
+        delivered: r.get::<_, i64>(7)? != 0,
+        read: r.get::<_, i64>(8)? != 0,
+        attachment,
+        reply_to,
+        reactions: Vec::new(),
+        deleted,
+        forwarded: r.get::<_, i64>(16)? != 0,
+        queued: false,
+    })
 }
 
 impl Store {
@@ -163,15 +222,33 @@ impl Store {
         // Migrasi ringan: DB lama belum punya kolom `read`. ALTER TABLE gagal kalau
         // kolom sudah ada, jadi error-nya sengaja diabaikan.
         let _ = db.execute("ALTER TABLE messages ADD COLUMN read INTEGER NOT NULL DEFAULT 0", []);
+        let _ = db.execute(
+            "ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         // DB lama belum punya data kutipan (reply).
         let _ = db.execute(
             "ALTER TABLE messages ADD COLUMN reply_json TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        // DB lama belum punya kolom tombstone pesan yang dihapus (v0.4.2).
+        let _ = db.execute(
+            "ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0",
             [],
         );
         // DB lama (<= 0.3.3) belum punya kolom creator untuk grup.
         let _ = db.execute("ALTER TABLE threads ADD COLUMN creator TEXT NOT NULL DEFAULT ''", []);
         // Foto grup (v0.4.0).
         let _ = db.execute("ALTER TABLE threads ADD COLUMN avatar TEXT NOT NULL DEFAULT ''", []);
+        // Sematkan & arsipkan chat (v0.4.3).
+        let _ = db.execute(
+            "ALTER TABLE threads ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = db.execute(
+            "ALTER TABLE threads ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         Ok(Self { db: Mutex::new(db) })
     }
 
@@ -183,6 +260,21 @@ impl Store {
 
     pub fn save_message(&self, m: &StoredMessage) -> Result<()> {
         let db = self.db.lock().unwrap();
+        // Tombstone tidak boleh ditimpa. Frame pesan yang sama bisa datang lagi
+        // dari outbox peer, dan kalau barisnya ditulis ulang, pesan yang sudah
+        // dihapus muncul kembali sebagai pesan hidup.
+        if !m.deleted {
+            let tombstoned: i64 = db
+                .query_row(
+                    "SELECT deleted FROM messages WHERE id=?1",
+                    params![m.id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if tombstoned != 0 {
+                return Ok(());
+            }
+        }
         if let Some(a) = &m.attachment {
             db.execute(
                 "INSERT INTO attachments (msg_id,file_name,file_size,file_path,sha256,mime)
@@ -199,8 +291,8 @@ impl Store {
         };
         db.execute(
             "INSERT OR REPLACE INTO messages
-               (id,thread_id,from_id,from_name,body,ts,mine,delivered,read,reply_json)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+               (id,thread_id,from_id,from_name,body,ts,mine,delivered,read,reply_json,forwarded)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![
                 m.id,
                 m.thread_id,
@@ -211,7 +303,8 @@ impl Store {
                 m.mine as i64,
                 m.delivered as i64,
                 m.read as i64,
-                reply_json
+                reply_json,
+                m.forwarded as i64
             ],
         )?;
         // thread ikut ter-update (preview + waktu terakhir)
@@ -259,7 +352,7 @@ impl Store {
     pub fn threads(&self) -> Result<Vec<Thread>> {
         let db = self.db.lock().unwrap();
         let mut st = db.prepare(
-            "SELECT id,kind,name,members,last_ts,unread,manual_unread,preview,creator,avatar
+            "SELECT id,kind,name,members,last_ts,unread,manual_unread,preview,creator,avatar,pinned,archived
              FROM threads ORDER BY last_ts DESC",
         )?;
         let rows = st.query_map([], |r| {
@@ -275,6 +368,8 @@ impl Store {
                 preview: r.get(7)?,
                 creator: r.get(8)?,
                 avatar: r.get(9)?,
+                pinned: r.get::<_, i64>(10)? != 0,
+                archived: r.get::<_, i64>(11)? != 0,
             })
         })?;
         let mut out = Vec::new();
@@ -284,52 +379,57 @@ impl Store {
         Ok(out)
     }
 
+    /// Sematkan/lepas sematan chat. Tersimpan di DB, jadi tahan restart.
+    pub fn set_thread_pinned(&self, thread_id: &str, pinned: bool) -> Result<()> {
+        let db = self.db.lock().unwrap();
+        db.execute(
+            "UPDATE threads SET pinned=?2 WHERE id=?1",
+            params![thread_id, pinned as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Pindahkan chat ke arsip atau kembalikan ke daftar utama.
+    pub fn set_thread_archived(&self, thread_id: &str, archived: bool) -> Result<()> {
+        let db = self.db.lock().unwrap();
+        db.execute(
+            "UPDATE threads SET archived=?2 WHERE id=?1",
+            params![thread_id, archived as i64],
+        )?;
+        Ok(())
+    }
+
     pub fn thread(&self, id: &str) -> Result<Option<Thread>> {
         Ok(self.threads()?.into_iter().find(|t| t.id == id))
+    }
+
+    /// Satu pesan berdasarkan id. Dipakai fitur "Teruskan" untuk menyalin isi.
+    pub fn message(&self, id: &str) -> Result<Option<StoredMessage>> {
+        let db = self.db.lock().unwrap();
+        let mut st = db.prepare(
+            "SELECT m.id,m.thread_id,m.from_id,m.from_name,m.body,m.ts,m.mine,m.delivered,m.read,
+                    a.file_name,a.file_size,a.file_path,a.sha256,a.mime,m.reply_json,m.deleted,
+                    m.forwarded
+             FROM messages m LEFT JOIN attachments a ON a.msg_id = m.id
+             WHERE m.id=?1",
+        )?;
+        let mut rows = st.query_map(params![id], |r| row_to_message(r))?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
     }
 
     pub fn messages(&self, thread_id: &str, limit: usize) -> Result<Vec<StoredMessage>> {
         let db = self.db.lock().unwrap();
         let mut st = db.prepare(
             "SELECT m.id,m.thread_id,m.from_id,m.from_name,m.body,m.ts,m.mine,m.delivered,m.read,
-                    a.file_name,a.file_size,a.file_path,a.sha256,a.mime,m.reply_json
+                    a.file_name,a.file_size,a.file_path,a.sha256,a.mime,m.reply_json,m.deleted,
+                    m.forwarded
              FROM messages m LEFT JOIN attachments a ON a.msg_id = m.id
              WHERE m.thread_id=?1 ORDER BY m.ts DESC LIMIT ?2",
         )?;
-        let rows = st.query_map(params![thread_id, limit as i64], |r| {
-            let file_name: Option<String> = r.get(9)?;
-            let attachment = match file_name {
-                Some(name) => Some(Attachment {
-                    name,
-                    size: r.get::<_, i64>(10)? as u64,
-                    path: r.get(11)?,
-                    sha256: r.get(12)?,
-                    mime: r.get(13)?,
-                }),
-                None => None,
-            };
-            let reply_json: String = r.get(14)?;
-            let reply_to = if reply_json.is_empty() {
-                None
-            } else {
-                serde_json::from_str::<ReplyRef>(&reply_json).ok()
-            };
-            Ok(StoredMessage {
-                id: r.get(0)?,
-                thread_id: r.get(1)?,
-                from_id: r.get(2)?,
-                from_name: r.get(3)?,
-                body: r.get(4)?,
-                ts: r.get::<_, i64>(5)? as u64,
-                mine: r.get::<_, i64>(6)? != 0,
-                delivered: r.get::<_, i64>(7)? != 0,
-                read: r.get::<_, i64>(8)? != 0,
-                attachment,
-                reply_to,
-                reactions: Vec::new(),
-                queued: false,
-            })
-        })?;
+        let rows = st.query_map(params![thread_id, limit as i64], |r| row_to_message(r))?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
@@ -517,6 +617,41 @@ impl Store {
         Ok(true)
     }
 
+    /// Tandai pesan sebagai **dihapus untuk semua** (tombstone), bukan hapus baris.
+    ///
+    /// Baris tetap ada supaya riwayat tidak "melompat", tetapi isi, lampiran,
+    /// dan reaksi dibuang. UI menampilkan placeholder "Pesan ini dihapus" di
+    /// posisi pesan itu. `true` hanya kalau baris ini baru ditandai.
+    pub fn mark_deleted(&self, thread_id: &str, message_id: &str) -> Result<bool> {
+        let db = self.db.lock().unwrap();
+        let n = db.execute(
+            "UPDATE messages SET deleted=1, body='', reply_json=''
+             WHERE id=?1 AND thread_id=?2 AND deleted=0",
+            params![message_id, thread_id],
+        )?;
+        if n == 0 {
+            return Ok(false);
+        }
+        db.execute("DELETE FROM attachments WHERE msg_id=?1", params![message_id])?;
+        db.execute("DELETE FROM reactions WHERE msg_id=?1", params![message_id])?;
+
+        // Kalau tombstone ini pesan terakhir, preview thread ikut jadi placeholder.
+        let latest: Option<String> = db
+            .query_row(
+                "SELECT id FROM messages WHERE thread_id=?1 ORDER BY ts DESC LIMIT 1",
+                params![thread_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if latest.as_deref() == Some(message_id) {
+            db.execute(
+                "UPDATE threads SET preview=?2 WHERE id=?1",
+                params![thread_id, DELETED_PREVIEW],
+            )?;
+        }
+        Ok(true)
+    }
+
     /// Tambah counter unread (pesan masuk saat thread tidak dibuka).
     pub fn bump_unread(&self, thread_id: &str) -> Result<()> {
         let db = self.db.lock().unwrap();
@@ -670,6 +805,9 @@ fn preview_of(body: &str) -> String {
     s
 }
 
+/// Preview thread untuk pesan yang sudah dihapus untuk semua.
+pub const DELETED_PREVIEW: &str = "Pesan ini dihapus";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -688,7 +826,9 @@ mod tests {
             attachment: None,
             reply_to: None,
             reactions: Vec::new(),
+            deleted: false,
             queued: false,
+            forwarded: false,
         }
     }
 
@@ -706,6 +846,8 @@ mod tests {
             unread: 0,
             manual_unread: false,
             preview: String::new(),
+            pinned: false,
+            archived: false,
         })
         .unwrap();
         s.save_message(&msg("m1", "p1", 10, true, "halo")).unwrap();
@@ -732,6 +874,8 @@ mod tests {
             unread: 0,
             manual_unread: false,
             preview: String::new(),
+            pinned: false,
+            archived: false,
         })
         .unwrap();
         s.save_message(&msg("d1", "pd", 10, true, "satu")).unwrap();
@@ -762,6 +906,116 @@ mod tests {
     }
 
     #[test]
+    fn mark_deleted_membuat_tombstone_bukan_menghapus_baris() {
+        let s = Store::open_in_memory().unwrap();
+        s.ensure_thread(&Thread {
+            id: "pt".into(),
+            kind: "dm".into(),
+            name: "peer".into(),
+            members: vec!["pt".into()],
+            creator: String::new(),
+            avatar: String::new(),
+            last_ts: 0,
+            unread: 0,
+            manual_unread: false,
+            preview: String::new(),
+            pinned: false,
+            archived: false,
+        })
+        .unwrap();
+        s.save_message(&msg("t1", "pt", 10, true, "halo")).unwrap();
+        s.save_message(&msg("t2", "pt", 20, true, "rahasia")).unwrap();
+
+        assert!(s.mark_deleted("pt", "t2").unwrap());
+
+        // Baris tetap ada, isinya kosong, dan ditandai deleted.
+        let got = s.messages("pt", 10).unwrap();
+        let m = got.iter().find(|m| m.id == "t2").expect("tombstone tetap ada");
+        assert!(m.deleted);
+        assert_eq!(m.body, "");
+        assert_eq!(s.thread("pt").unwrap().unwrap().preview, DELETED_PREVIEW);
+
+        // Idempotent: menandai ulang tidak mengubah apa pun.
+        assert!(!s.mark_deleted("pt", "t2").unwrap());
+
+        // Thread/preview pesan sebelumnya tidak tersentuh.
+        assert_eq!(s.messages("pt", 10).unwrap()[0].body, "halo");
+
+        // Menandai pesan yang bukan pesan terakhir tidak menyentuh preview.
+        s.save_message(&msg("t3", "pt", 30, false, "baru")).unwrap();
+        assert!(s.mark_deleted("pt", "t1").unwrap());
+        assert_eq!(s.thread("pt").unwrap().unwrap().preview, "baru");
+
+        // Pesan di thread lain tidak bisa ditandai lewat thread ini.
+        assert!(!s.mark_deleted("thread-lain", "t3").unwrap());
+    }
+
+    #[test]
+    fn simpan_ulang_pesan_yang_sudah_dihapus_tidak_menghidupkannya() {
+        let s = Store::open_in_memory().unwrap();
+        s.ensure_thread(&Thread {
+            id: "pr".into(),
+            kind: "dm".into(),
+            name: "peer".into(),
+            members: vec!["pr".into()],
+            creator: String::new(),
+            avatar: String::new(),
+            last_ts: 0,
+            unread: 0,
+            manual_unread: false,
+            preview: String::new(),
+            pinned: false,
+            archived: false,
+        })
+        .unwrap();
+        s.save_message(&msg("r1", "pr", 10, true, "halo")).unwrap();
+        s.save_message(&msg("r2", "pr", 20, true, "test")).unwrap();
+        assert!(s.mark_deleted("pr", "r2").unwrap());
+
+        // Frame pesan yang sama datang lagi (outbox peer yang basi): tombstone
+        // harus bertahan, bukan dihidupkan kembali jadi pesan biasa.
+        s.save_message(&msg("r2", "pr", 20, true, "test")).unwrap();
+        let got = s.messages("pr", 10).unwrap();
+        let m = got.iter().find(|m| m.id == "r2").expect("tombstone tetap ada");
+        assert!(m.deleted, "pesan yang dihapus tidak boleh hidup lagi");
+        assert_eq!(m.body, "");
+        assert_eq!(s.thread("pr").unwrap().unwrap().preview, DELETED_PREVIEW);
+    }
+
+    #[test]
+    fn forwarded_tersimpan_dan_terbaca_lagi() {
+        let s = Store::open_in_memory().unwrap();
+        s.ensure_thread(&Thread {
+            id: "pf".into(),
+            kind: "dm".into(),
+            name: "peer".into(),
+            members: vec!["pf".into()],
+            creator: String::new(),
+            avatar: String::new(),
+            last_ts: 0,
+            unread: 0,
+            manual_unread: false,
+            preview: String::new(),
+            pinned: false,
+            archived: false,
+        })
+        .unwrap();
+
+        s.save_message(&msg("f1", "pf", 10, true, "biasa")).unwrap();
+        let mut m = msg("f2", "pf", 20, false, "diteruskan");
+        m.forwarded = true;
+        s.save_message(&m).unwrap();
+
+        let got = s.messages("pf", 10).unwrap();
+        assert!(!got[0].forwarded, "pesan biasa tidak bertanda forwarded");
+        assert!(got[1].forwarded, "flag forwarded hilang setelah dibaca ulang");
+
+        // Jalur satu-pesan (dipakai fitur Teruskan) juga membawa flag-nya.
+        assert!(s.message("f2").unwrap().unwrap().forwarded);
+        assert!(!s.message("f1").unwrap().unwrap().forwarded);
+    }
+
+    #[test]
     fn reaction_dan_reply_tersimpan() {
         let s = Store::open_in_memory().unwrap();
         s.ensure_thread(&Thread {
@@ -775,6 +1029,8 @@ mod tests {
             unread: 0,
             manual_unread: false,
             preview: String::new(),
+            pinned: false,
+            archived: false,
         })
         .unwrap();
 
@@ -827,6 +1083,8 @@ mod tests {
             unread: 0,
             manual_unread: false,
             preview: String::new(),
+            pinned: false,
+            archived: false,
         })
         .unwrap();
         s.bump_unread("g").unwrap();
@@ -854,6 +1112,8 @@ mod tests {
             unread: 0,
             manual_unread: false,
             preview: String::new(),
+            pinned: false,
+            archived: false,
         })
         .unwrap();
         let mut m = msg("m9", "p2", 30, true, "");
@@ -892,6 +1152,7 @@ mod tests {
             id: "p3".into(), kind: "dm".into(), name: "peer".into(), members: vec!["p3".into()],
             creator: String::new(),
             avatar: String::new(), last_ts: 0, unread: 0, manual_unread: false, preview: String::new(),
+            pinned: false, archived: false,
         }).unwrap();
         s.save_message(&msg("r1", "p3", 100, true, "satu")).unwrap();
         s.save_message(&msg("r2", "p3", 200, true, "dua")).unwrap();
@@ -920,6 +1181,7 @@ mod tests {
             id: "pc".into(), kind: "dm".into(), name: "peer".into(), members: vec!["pc".into()],
             creator: String::new(),
             avatar: String::new(), last_ts: 0, unread: 0, manual_unread: false, preview: String::new(),
+            pinned: false, archived: false,
         }).unwrap();
 
         // dua file nyata di disk
@@ -965,6 +1227,45 @@ mod tests {
         assert!(!f1.exists() && !f2.exists(), "file harus terhapus dari disk");
         assert!(s.messages("pc", 10).unwrap().is_empty(), "riwayat harus kosong");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sematkan_dan_arsipkan_tersimpan_di_db() {
+        let s = Store::open_in_memory().unwrap();
+        for id in ["pin-a", "pin-b"] {
+            s.ensure_thread(&Thread {
+                id: id.into(),
+                kind: "dm".into(),
+                name: id.into(),
+                members: vec![id.into()],
+                ..Thread::default()
+            })
+            .unwrap();
+        }
+        s.set_thread_pinned("pin-a", true).unwrap();
+        s.set_thread_archived("pin-b", true).unwrap();
+
+        let ts = s.threads().unwrap();
+        let a = ts.iter().find(|t| t.id == "pin-a").unwrap();
+        let b = ts.iter().find(|t| t.id == "pin-b").unwrap();
+        assert!(a.pinned && !a.archived);
+        assert!(b.archived && !b.pinned);
+
+        // buka ulang DM tidak boleh menghapus sematan/arsip yang sudah ada
+        s.ensure_thread(&Thread {
+            id: "pin-a".into(),
+            kind: "dm".into(),
+            name: "pin-a".into(),
+            members: vec!["pin-a".into()],
+            ..Thread::default()
+        })
+        .unwrap();
+        assert!(s.thread("pin-a").unwrap().unwrap().pinned);
+
+        s.set_thread_pinned("pin-a", false).unwrap();
+        s.set_thread_archived("pin-b", false).unwrap();
+        let ts = s.threads().unwrap();
+        assert!(ts.iter().all(|t| !t.pinned && !t.archived));
     }
 
     #[test]

@@ -14,6 +14,26 @@ Panduan pengguna ada di [README.md](README.md).
 
 ## Changelog
 
+### v0.4.2
+
+- **Kunci aplikasi PIN** — Pengaturan → **Keamanan**: PIN 4–6 angka disimpan sebagai hash +
+  salt (`crates/core/src/pin.rs`), layar kunci solid mengikuti tema, terkunci lagi setelah
+  idle, dan terbuka begitu angka terakhir diketik tanpa menekan Enter.
+- **Lupa PIN?** — layar kunci menjelaskan PIN tidak bisa dipulihkan, dengan tombol ke folder
+  data Dekat dan cara mencopot app lewat Pengaturan Windows → Aplikasi.
+- **Teruskan pesan** — Forward dari menu pesan ke thread mana pun (DM → grup, grup → DM,
+  grup → grup), untuk teks, gambar, dan file, dengan label "Diteruskan".
+- **Pin chat & arsip** — chat tersemat naik ke urutan teratas dengan ikon pushpin satu warna,
+  chat diarsipkan pindah ke seksi "Diarsipkan"; keduanya tahan restart.
+- **Status "Mendengarkan ..."** — header chat dan panel info user menampilkan lagu yang
+  diputar di PC pemilik akun (Windows Media Session) beserta foto albumnya.
+- **Kontak offline tetap dikenal** — nama dan foto terakhir tetap tampil, avatarnya abu-abu.
+- **Autostart tersembunyi di tray** — saat Windows menyalakan Dekat, window tidak dibuka.
+- Perbaikan: kirim file ke grup benar-benar sampai ke room (tombol **+** maupun drag & drop)
+  dan dialog pemilih file tidak terbuka berulang; pesan yang ditarik tidak muncul lagi setelah
+  app dijalankan ulang; hapus untuk semua ke kontak offline; avatar grup bulat; gambar di chat
+  30% lebih kecil; tombstone pesan dihapus rapi di kedua sisi.
+
 ### v0.4.1
 
 - **Layar panggilan masuk penuh** — saat ada panggilan (DM atau grup), Dekat muncul di
@@ -133,6 +153,8 @@ Perbaikan bug:
 - **Zoom-out lebih jauh** — batas zoom turun dari 80% ke **50%**, jadi gambar ikut mengecil
   sekitar 37% saat di-zoom out maksimal.
 - **Autostart** — toggle "Jalankan saat login" di Pengaturan (Windows Run / `.desktop` Linux).
+  Saat login Dekat mulai tersembunyi di tray (`--tray`), jadi tidak ada window yang terbuka;
+  klik ikon tray atau buka app lagi untuk menampilkan jendelanya.
 - Perbaikan: tombol `+` tidak hilang lagi saat jendela dikecilkan, tombol lampiran & kirim
   sejajar dengan chat bar, dan klik tray memulihkan jendela yang sedang di-minimize.
 

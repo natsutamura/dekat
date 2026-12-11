@@ -13,6 +13,8 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State};
 
+mod nowplaying;
+
 struct App {
     node: Node,
     store: Arc<Store>,
@@ -22,6 +24,10 @@ struct App {
     /// Generasi popup notifikasi, supaya timer auto-hide lama tidak menutup
     /// popup yang lebih baru.
     popup_gen: Mutex<u64>,
+    /// Instance tes yang dijalankan dari Pengaturan (A/B test di satu PC).
+    /// Disimpan sebagai (index, child) supaya instance yang sudah ditutup
+    /// manual bisa dibersihkan dan index-nya dipakai ulang.
+    instances: Mutex<Vec<(usize, std::process::Child)>>,
 }
 
 type AppState = Arc<App>;
@@ -70,6 +76,8 @@ struct PeerDto {
     status: String,
     online: bool,
     avatar: Option<String>,
+    /// Lagu yang sedang diputar peer: `{title, artist}` atau null.
+    listening: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -80,6 +88,11 @@ struct Settings {
     bubble_out: String,
     radius: f64,
     scale: f64,
+    /// Popup notifikasi pesan & panggilan. Terpisah dari status "Jangan Ganggu":
+    /// user bisa mematikannya sendiri tanpa mengubah status online-nya.
+    notif_popup: bool,
+    /// Kunci otomatis setelah sekian menit tanpa aktivitas. 0 = mati.
+    lock_idle_min: u32,
 }
 
 #[derive(Serialize)]
@@ -116,6 +129,8 @@ fn read_settings(store: &Store) -> Settings {
             .and_then(|v| v.parse().ok())
             .unwrap_or(18.0),
         scale: get("scale").and_then(|v| v.parse().ok()).unwrap_or(1.0),
+        notif_popup: get("notif_popup").map(|v| v != "0").unwrap_or(true),
+        lock_idle_min: dekat_core::idle_minutes(get("lock_idle_min").as_deref()),
     }
 }
 
@@ -132,6 +147,9 @@ fn peers_of(node: &Node) -> Vec<PeerDto> {
             online: p.online,
             avatar: p.avatar.map(|a| {
                 if a.is_empty() { String::new() } else { format!("data:image/png;base64,{a}") }
+            }),
+            listening: p.listening.map(|l| {
+                serde_json::json!({ "title": l.title, "artist": l.artist })
             }),
         })
         .collect()
@@ -385,6 +403,8 @@ fn open_dm(state: State<AppState>, peerId: String) -> Result<Thread, String> {
         unread: 0,
         manual_unread: false,
         preview: String::new(),
+        pinned: false,
+        archived: false,
     };
     st.store.ensure_thread(&t).map_err(e2s)?;
     Ok(t)
@@ -421,6 +441,8 @@ fn create_group(
         unread: 0,
         manual_unread: false,
         preview: String::new(),
+        pinned: false,
+        archived: false,
     };
     st.store.ensure_thread(&t).map_err(e2s)?;
     Ok(t)
@@ -434,15 +456,15 @@ struct SendResult {
     id: Option<String>,
 }
 
-#[tauri::command]
-#[allow(non_snake_case)] // argumen camelCase biar cocok dengan invoke() di JS
-fn send(
-    state: State<AppState>,
-    threadId: String,
-    body: String,
-    replyTo: Option<ReplyRef>,
+/// Kirim teks ke thread apa pun (DM, grup, broadcast), opsional sebagai
+/// pesan yang diteruskan. Dipakai `send` dan `forward_message`.
+fn send_to_thread(
+    st: &AppState,
+    thread_id: &str,
+    body: &str,
+    reply_to: Option<ReplyRef>,
+    forwarded: bool,
 ) -> Result<SendResult, String> {
-    let st = state.inner().clone();
     if body.trim().is_empty() {
         return Ok(SendResult {
             queued: false,
@@ -451,7 +473,7 @@ fn send(
     }
     let t = st
         .store
-        .thread(&threadId)
+        .thread(thread_id)
         .map_err(e2s)?
         .ok_or_else(|| "thread tidak dikenal".to_string())?;
     if t.kind == "dm" && is_blocked(&st.store, &t.id) {
@@ -462,32 +484,151 @@ fn send(
             // Room id tetap dipakai walau anggota berubah, supaya riwayat grup
             // tidak "hilang" setelah admin mengeluarkan seseorang.
             st.node
-                .send_group_room_reply(
+                .send_group_room_forwarded(
                     &t.id,
                     &t.members,
-                    &body,
+                    body,
                     &t.name,
                     &t.creator,
-                    replyTo,
+                    reply_to,
+                    forwarded,
                 )
                 .map_err(e2s)?;
             (false, None)
         }
         "broadcast" => {
             st.node
-                .send_text_reply(BROADCAST, &body, replyTo)
+                .send_text_reply_forwarded(BROADCAST, body, reply_to, forwarded)
                 .map_err(e2s)?;
             (false, None)
         }
         _ => {
             let (id, queued) = st
                 .node
-                .send_text_reply_queued(&t.id, &body, replyTo)
+                .send_text_reply_queued_fw(&t.id, body, reply_to, forwarded)
                 .map_err(e2s)?;
             (queued, Some(id))
         }
     };
     Ok(SendResult { queued, id })
+}
+
+#[tauri::command]
+#[allow(non_snake_case)] // argumen camelCase biar cocok dengan invoke() di JS
+fn send(
+    state: State<AppState>,
+    threadId: String,
+    body: String,
+    replyTo: Option<ReplyRef>,
+) -> Result<SendResult, String> {
+    let st = state.inner().clone();
+    send_to_thread(&st, &threadId, &body, replyTo, false)
+}
+
+/// Teruskan isi satu pesan ke thread lain (DM ↔ grup ↔ broadcast). Pesan asli
+/// tidak diubah; penerima melihat label "Diteruskan" di atas isinya. Lampiran
+/// (gambar/file) diteruskan sebagai file utuh, bukan cuma namanya.
+#[tauri::command]
+#[allow(non_snake_case)]
+async fn forward_message(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    messageId: String,
+    threadId: String,
+) -> Result<SendResult, String> {
+    let st = state.inner().clone();
+    let src = st
+        .store
+        .message(&messageId)
+        .map_err(e2s)?
+        .ok_or_else(|| "pesan tidak ditemukan".to_string())?;
+    if src.deleted {
+        return Err("pesan ini sudah dihapus".into());
+    }
+    if let Some(att) = src.attachment.as_ref() {
+        return forward_file(&app, &st, &att.path, &threadId).await;
+    }
+    if src.body.trim().is_empty() {
+        return Err("pesan ini tidak punya isi untuk diteruskan".into());
+    }
+    send_to_thread(&st, &threadId, &src.body, None, true)
+}
+
+/// Kirim ulang file milik pesan lama ke thread lain, ditandai "Diteruskan".
+async fn forward_file(
+    app: &tauri::AppHandle,
+    st: &AppState,
+    path: &str,
+    thread_id: &str,
+) -> Result<SendResult, String> {
+    let t = st
+        .store
+        .thread(thread_id)
+        .map_err(e2s)?
+        .ok_or_else(|| "thread tidak dikenal".to_string())?;
+    if path.is_empty() {
+        return Err("file pesan ini belum selesai diterima".into());
+    }
+    let p = std::path::PathBuf::from(path);
+    if !p.exists() {
+        return Err("file aslinya sudah tidak ada di perangkat ini".into());
+    }
+    if t.kind == "dm" && is_blocked(&st.store, &t.id) {
+        return Err("kontak ini diblokir".into());
+    }
+    let targets = targets_for(st, &t);
+    if targets.is_empty() {
+        return Err("tidak ada anggota yang online di percakapan ini".into());
+    }
+    let (room, members) = if t.kind == "group" {
+        (Some(t.id.as_str()), Some(t.members.clone()))
+    } else {
+        (None, None)
+    };
+    let name = p
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".into());
+    let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+    let sha = dekat_core::files::sha256_file(&p).unwrap_or_default();
+    let msg_id = st
+        .node
+        .send_file_many_forwarded(&targets, room, members, &p, 30, true)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let m = StoredMessage {
+        id: msg_id.clone(),
+        thread_id: t.id.clone(),
+        from_id: st.node.id().to_string(),
+        from_name: st.node.name().to_string(),
+        body: String::new(),
+        ts: dekat_core::proto::now_ms(),
+        mine: true,
+        delivered: true,
+        read: false,
+        attachment: Some(Attachment {
+            name,
+            size,
+            path: path.to_string(),
+            sha256: sha,
+            mime: String::new(),
+        }),
+        reply_to: None,
+        reactions: Vec::new(),
+        deleted: false,
+        forwarded: true,
+        queued: false,
+    };
+    st.store.save_message(&m).map_err(e2s)?;
+    let _ = app.emit(
+        "lc://file-sent",
+        serde_json::json!({ "threadId": t.id, "message": m }),
+    );
+    Ok(SendResult {
+        queued: false,
+        id: Some(msg_id),
+    })
 }
 
 #[tauri::command]
@@ -652,10 +793,15 @@ fn delete_message_all(
     } else {
         None
     };
-    st.node
-        .send_delete_message(&t.id, &messageId, members)
-        .map_err(e2s)?;
-    st.store.delete_message(&threadId, &messageId).map_err(e2s)?;
+    // Pesan yang masih antre belum pernah sampai ke peer. Buang dari outbox
+    // dan jangan kirim frame hapus: kalau tidak, pesan itu tetap ikut terkirim
+    // berjam-jam kemudian saat peer online.
+    if !st.node.drop_queued_message(&messageId) {
+        st.node
+            .send_delete_message(&t.id, &messageId, members)
+            .map_err(e2s)?;
+    }
+    st.store.mark_deleted(&threadId, &messageId).map_err(e2s)?;
     Ok(())
 }
 
@@ -751,6 +897,26 @@ fn leave_group(state: State<AppState>, threadId: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Sematkan/lepas sematan chat ke bagian atas daftar.
+#[tauri::command]
+#[allow(non_snake_case)]
+fn set_thread_pinned(state: State<AppState>, threadId: String, pinned: bool) -> Result<(), String> {
+    let st = state.inner().clone();
+    st.store.set_thread_pinned(&threadId, pinned).map_err(e2s)
+}
+
+/// Pindahkan chat ke arsip, atau kembalikan ke daftar utama.
+#[tauri::command]
+#[allow(non_snake_case)]
+fn set_thread_archived(
+    state: State<AppState>,
+    threadId: String,
+    archived: bool,
+) -> Result<(), String> {
+    let st = state.inner().clone();
+    st.store.set_thread_archived(&threadId, archived).map_err(e2s)
+}
+
 /// Hapus percakapan (thread) dari perangkat ini saja.
 ///
 /// Berguna untuk membuang thread lama / kontak yang tidak diinginkan dari
@@ -778,6 +944,112 @@ fn set_setting(state: State<AppState>, key: String, value: String) -> Result<(),
     state.store.set_setting(&key, &value).map_err(e2s)
 }
 
+/// Apakah PIN lock aktif di perangkat ini.
+#[tauri::command]
+fn pin_enabled(state: State<AppState>) -> Result<bool, String> {
+    Ok(state
+        .store
+        .get_setting("pin_hash")
+        .map_err(e2s)?
+        .is_some_and(|v| !v.is_empty()))
+}
+
+/// Pasang PIN baru (4–6 angka). `current` wajib cocok kalau PIN lama ada.
+#[tauri::command]
+#[allow(non_snake_case)]
+fn pin_set(
+    state: State<AppState>,
+    pin: String,
+    current: Option<String>,
+) -> Result<(), String> {
+    let store = &state.store;
+    if let Some(old) = store.get_setting("pin_hash").map_err(e2s)? {
+        if !old.is_empty() {
+            let cur = current.unwrap_or_default();
+            if !dekat_core::pin_verify(&old, &cur) {
+                return Err("PIN lama salah".into());
+            }
+        }
+    }
+    let salt = dekat_core::pin::random_salt();
+    let enc = dekat_core::pin_encode(&pin, &salt)
+        .ok_or_else(|| "PIN harus 4–6 angka".to_string())?;
+    store.set_setting("pin_hash", &enc).map_err(e2s)?;
+    // Panjang PIN disimpan terpisah supaya layar kunci tahu kapan angka
+    // terakhir diketik dan bisa langsung membuka app tanpa menekan ↵.
+    store
+        .set_setting("pin_len", &pin.chars().count().to_string())
+        .map_err(e2s)
+}
+
+/// Lepas PIN lock. Butuh PIN yang benar kalau PIN sedang aktif.
+#[tauri::command]
+#[allow(non_snake_case)]
+fn pin_clear(state: State<AppState>, pin: String) -> Result<(), String> {
+    let store = &state.store;
+    if let Some(old) = store.get_setting("pin_hash").map_err(e2s)? {
+        if !old.is_empty() && !dekat_core::pin_verify(&old, &pin) {
+            return Err("PIN salah".into());
+        }
+    }
+    store.set_setting("pin_hash", "").map_err(e2s)?;
+    store.set_setting("pin_len", "").map_err(e2s)
+}
+
+/// Cocokkan PIN dengan yang tersimpan (dipakai layar kunci).
+#[tauri::command]
+fn pin_check(state: State<AppState>, pin: String) -> Result<bool, String> {
+    let stored = state.store.get_setting("pin_hash").map_err(e2s)?;
+    Ok(stored.is_some_and(|v| dekat_core::pin_verify(&v, &pin)))
+}
+
+/// Panjang PIN tersimpan (4–6). 0 kalau belum diketahui (PIN dari versi lama).
+#[tauri::command]
+fn pin_length(state: State<AppState>) -> Result<u32, String> {
+    let raw = state.store.get_setting("pin_len").map_err(e2s)?;
+    Ok(raw
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|n| (4..=6).contains(n))
+        .unwrap_or(0))
+}
+
+/// Buka halaman "Aplikasi & fitur" Windows — jalur copot Dekat saat PIN lupa.
+#[tauri::command]
+fn open_apps_settings() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", "ms-settings:appsfeatures"])
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("hanya tersedia di Windows".into())
+    }
+}
+
+/// Timeout kunci otomatis (menit). 0 = mati.
+#[tauri::command]
+fn pin_idle_minutes(state: State<AppState>) -> Result<u32, String> {
+    let raw = state.store.get_setting("lock_idle_min").map_err(e2s)?;
+    Ok(dekat_core::idle_minutes(raw.as_deref()))
+}
+
+/// Simpan timeout kunci otomatis. Nilai dipotong ke batas yang sah dan
+/// nilai hasil potongan itulah yang dikembalikan ke UI.
+#[tauri::command]
+#[allow(non_snake_case)]
+fn set_pin_idle(state: State<AppState>, minutes: u32) -> Result<u32, String> {
+    let applied = minutes.min(dekat_core::LOCK_IDLE_MAX);
+    state
+        .store
+        .set_setting("lock_idle_min", &applied.to_string())
+        .map_err(e2s)?;
+    Ok(applied)
+}
+
 /// Pilih file lewat dialog OS, lalu kirim ke thread (async supaya UI tidak beku).
 #[tauri::command]
 #[allow(non_snake_case)]
@@ -788,16 +1060,8 @@ async fn send_file(
 ) -> Result<String, String> {
     use tauri_plugin_dialog::DialogExt;
 
-    let picked = app
-        .dialog()
-        .file()
-        .set_title("Pilih file untuk dikirim")
-        .blocking_pick_file();
-    let path = match picked {
-        Some(f) => f.into_path().map_err(e2s)?,
-        None => return Ok("dibatalkan".into()),
-    };
-
+    // Tujuan divalidasi sebelum dialog dibuka: user tidak perlu memilih file
+    // dulu hanya untuk ditolak karena tidak ada anggota grup yang terhubung.
     let st = state.inner().clone();
     let t = st
         .store
@@ -807,6 +1071,35 @@ async fn send_file(
     if t.kind == "dm" && is_blocked(&st.store, &t.id) {
         return Err("kontak ini diblokir".into());
     }
+    if targets_for(&st, &t).is_empty() {
+        return Err("tidak ada anggota yang online di percakapan ini".into());
+    }
+
+    // Picker async (callback), bukan blocking_pick_file: memblokir thread
+    // runtime sambil dialog modal terbuka bikin command ini menggantung dan
+    // window sempat membeku.
+    //
+    // Jangan pasang parent window: plugin membuat dialog di main thread tapi
+    // menunggunya di thread terpisah, jadi modal loop rfd bukan milik thread
+    // pemilik HWND — dialog terbuka lalu Show() tidak pernah kembali dan app
+    // menggantung.
+    let dlg = app.dialog().file().set_title("Pilih file untuk dikirim");
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    dlg.pick_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+    // Plugin mengabaikan kegagalan memasang dialog di main thread, dan kalau itu
+    // terjadi callback tidak pernah dipanggil. Tanpa batas waktu `rx.await` tidak
+    // pernah selesai, tombol + tetap disabled selamanya, dan app tampak nge-hang.
+    let picked = tokio::time::timeout(std::time::Duration::from_secs(180), rx)
+        .await
+        .map_err(|_| "dialog file tidak merespons, coba lagi".to_string())?
+        .map_err(e2s)?;
+    let path = match picked {
+        Some(f) => f.into_path().map_err(e2s)?,
+        None => return Ok("dibatalkan".into()),
+    };
+
     let targets = targets_for(&st, &t);
     if targets.is_empty() {
         return Err("tidak ada anggota yang online di percakapan ini".into());
@@ -819,7 +1112,17 @@ async fn send_file(
     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
 
     // Kirim ke semua target; satu pesan disimpan walau penerimanya banyak.
-    match st.node.send_file_many(&targets, &path, 30).await {
+    // Grup mengirim room id + anggota supaya penerima menaruh file di thread grup.
+    let (room, members) = if t.kind == "group" {
+        (Some(t.id.as_str()), Some(t.members.clone()))
+    } else {
+        (None, None)
+    };
+    match st
+        .node
+        .send_file_many(&targets, room, members, &path, 30)
+        .await
+    {
         Ok(msg_id) => {
             let m = StoredMessage {
                 id: msg_id.clone(),
@@ -840,6 +1143,8 @@ async fn send_file(
                 }),
                 reply_to: None,
                 reactions: Vec::new(),
+                deleted: false,
+                forwarded: false,
                 queued: false,
             };
             st.store.save_message(&m).map_err(e2s)?;
@@ -883,9 +1188,14 @@ async fn send_file_path(
     if targets.is_empty() {
         return Err("tidak ada anggota yang online di percakapan ini".into());
     }
+    let (room, members) = if t.kind == "group" {
+        (Some(t.id.as_str()), Some(t.members.clone()))
+    } else {
+        (None, None)
+    };
     let msg_id = st
         .node
-        .send_file_many(&targets, &p, 30)
+        .send_file_many(&targets, room, members, &p, 30)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -908,6 +1218,8 @@ async fn send_file_path(
         }),
         reply_to: None,
         reactions: Vec::new(),
+        deleted: false,
+        forwarded: false,
         queued: false,
     };
     st.store.save_message(&m).map_err(e2s)?;
@@ -1177,6 +1489,120 @@ fn read_image(path: String) -> Result<String, String> {
     Ok(format!("data:{mime};base64,{}", B64.encode(&bytes)))
 }
 
+/// Batas total instance (utama + tes) untuk A/B test.
+const MAX_INSTANCES: usize = 5;
+
+#[derive(Serialize)]
+struct InstancesInfo {
+    count: usize,
+    main: bool,
+    max: usize,
+}
+
+/// Proses ini instance utama (bukan instance tes dengan DEKAT_PORT/DEKAT_DIR)?
+fn is_main_instance() -> bool {
+    std::env::var("DEKAT_PORT").is_err() && std::env::var("DEKAT_DIR").is_err()
+}
+
+/// Buang child yang sudah keluar sendiri dari daftar instance.
+fn prune_instances(kids: &mut Vec<(usize, std::process::Child)>) {
+    kids.retain_mut(|(_, child)| matches!(child.try_wait(), Ok(None)));
+}
+
+fn instances_snapshot(st: &AppState) -> InstancesInfo {
+    let mut kids = st.instances.lock().unwrap();
+    prune_instances(&mut kids);
+    InstancesInfo {
+        count: 1 + kids.len(),
+        main: is_main_instance(),
+        max: MAX_INSTANCES,
+    }
+}
+
+fn kill_extra_instances(app: &tauri::AppHandle) {
+    if let Some(st) = app.try_state::<AppState>() {
+        let mut kids = st.instances.lock().unwrap();
+        for (_, child) in kids.iter_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        kids.clear();
+    }
+}
+
+#[tauri::command]
+fn instances_info(state: State<AppState>) -> InstancesInfo {
+    instances_snapshot(state.inner())
+}
+
+/// Buka instance tes dengan profil, port, dan folder WebView2 sendiri.
+/// Hanya instance utama yang boleh mengatur jumlah instance.
+#[tauri::command]
+fn add_instance(state: State<AppState>) -> Result<InstancesInfo, String> {
+    if !is_main_instance() {
+        return Err("Instance tes dikontrol dari instance utama".into());
+    }
+    let st = state.inner().clone();
+    let mut kids = st.instances.lock().unwrap();
+    prune_instances(&mut kids);
+    if kids.len() + 1 >= MAX_INSTANCES {
+        return Err(format!("Maksimal {MAX_INSTANCES} instance"));
+    }
+    let used: std::collections::HashSet<usize> = kids.iter().map(|(i, _)| *i).collect();
+    let idx = (2..=MAX_INSTANCES)
+        .find(|i| !used.contains(i))
+        .ok_or_else(|| "Tidak ada slot instance kosong".to_string())?;
+
+    let dir = st.data_dir.join("instances").join(format!("test-{idx}"));
+    std::fs::create_dir_all(&dir).map_err(e2s)?;
+    let port = {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(e2s)?;
+        listener.local_addr().map_err(e2s)?.port()
+    };
+    let exe = std::env::current_exe().map_err(e2s)?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.env("DEKAT_PORT", port.to_string())
+        .env("DEKAT_DIR", &dir)
+        .env("WEBVIEW2_USER_DATA_FOLDER", dir.join("webview2"))
+        .env("DEKAT_NAME", format!("Test {idx}"))
+        // Instance tes tidak announce ke LAN supaya peer asli tidak melihat
+        // user testing. Cukup sambung ke instance utama lewat loopback.
+        .env("DEKAT_DISCOVERY", "0")
+        .env("DEKAT_SEED", format!("127.0.0.1:{}", st.node.port()));
+    let child = cmd.spawn().map_err(e2s)?;
+    kids.push((idx, child));
+    kids.sort_by_key(|(i, _)| *i);
+    Ok(InstancesInfo {
+        count: 1 + kids.len(),
+        main: true,
+        max: MAX_INSTANCES,
+    })
+}
+
+#[tauri::command]
+fn remove_instance(state: State<AppState>) -> Result<InstancesInfo, String> {
+    if !is_main_instance() {
+        return Err("Instance tes dikontrol dari instance utama".into());
+    }
+    let st = state.inner().clone();
+    let mut kids = st.instances.lock().unwrap();
+    let before = kids.len();
+    prune_instances(&mut kids);
+    // Kalau ada yang sudah ditutup manual, cukup bersihkan daftar; jangan
+    // ikut menutup instance lain yang masih hidup.
+    if kids.len() == before {
+        if let Some((_, mut child)) = kids.pop() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    Ok(InstancesInfo {
+        count: 1 + kids.len(),
+        main: true,
+        max: MAX_INSTANCES,
+    })
+}
+
 /// Buka file hasil terimaan pakai aplikasi default OS.
 #[tauri::command]
 fn open_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
@@ -1194,6 +1620,18 @@ fn open_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
 #[allow(non_snake_case)] // argumen camelCase biar cocok dengan invoke() di JS
 fn peers(state: State<AppState>) -> Result<Vec<PeerDto>, String> {
     Ok(peers_of(&state.node))
+}
+
+/// Foto album lagu peer (data URL) untuk panel info user. Diambil saat panel
+/// dibuka, bukan ikut di setiap payload `peers`, supaya tetap ringan.
+#[tauri::command]
+fn peer_art(state: State<AppState>, id: String) -> Option<String> {
+    let art = state.node.peer_listen_art(&id)?;
+    if art.data.is_empty() {
+        return None;
+    }
+    let mime = if art.mime.is_empty() { "image/jpeg" } else { art.mime.as_str() };
+    Some(format!("data:{mime};base64,{}", art.data))
 }
 
 #[tauri::command]
@@ -1306,6 +1744,8 @@ fn ensure_thread_named(
         unread: 0,
         manual_unread: false,
         preview: String::new(),
+        pinned: false,
+        archived: false,
     };
     let _ = store.ensure_thread(&t);
     t
@@ -1325,6 +1765,7 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             room_name,
             room_creator,
             reply_to,
+            forwarded,
         } => {
             // Blokir senyap: frame sudah di-ACK oleh core, jadi pengirim tetap
             // melihat "Terkirim"; di sini pesannya tidak disimpan/ditampilkan.
@@ -1364,6 +1805,8 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
                 attachment: None,
                 reply_to,
                 reactions: Vec::new(),
+                deleted: false,
+                forwarded,
                 queued: false,
             };
             if st.store.save_message(&msg).is_err() {
@@ -1383,8 +1826,12 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             let minimized = win.as_ref().and_then(|w| w.is_minimized().ok()).unwrap_or(false);
             let in_foreground = focused && visible && !minimized;
             // Status "Jangan Ganggu" mematikan notifikasi lewat notify_flags().
-            let (notify_inapp, notify_native) =
-                notify_flags(mine, active, in_foreground, st.node.status() == Status::Dnd);
+            let (notify_inapp, notify_native) = notify_flags(
+                mine,
+                active,
+                in_foreground,
+                st.node.status() == Status::Dnd || !read_settings(&st.store).notif_popup,
+            );
             if notify_native {
                 // Kedipkan taskbar, lalu tampilkan popup Dekat sendiri (satu-satunya
                 // notifikasi: tidak ada lagi toast sistem Windows di sebelahnya).
@@ -1457,7 +1904,8 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             if is_blocked(&st.store, &from) {
                 return;
             }
-            let _ = st.store.delete_message(&thread_id, &message_id);
+            // Simpan sebagai tombstone (bukan hapus baris) supaya riwayat tetap utuh.
+            let _ = st.store.mark_deleted(&thread_id, &message_id);
             let _ = app.emit(
                 "lc://msg-deleted",
                 serde_json::json!({ "threadId": thread_id, "messageId": message_id, "by": from }),
@@ -1533,6 +1981,8 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
                     unread: 0,
                     manual_unread: false,
                     preview: String::new(),
+                    pinned: false,
+                    archived: false,
                 },
             };
             // Hanya pembuat grup yang boleh mengubah; grup versi lama (creator
@@ -1586,15 +2036,31 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             ts,
             mine,
             members,
+            forwarded,
         } => {
             // hanya file masuk yang perlu dicatat di thread; yang keluar sudah
             // disimpan oleh command send_file (biar tidak dobel)
             if mine || is_blocked(&st.store, &from) {
                 return;
             }
-            let thread_id = from.clone();
-            let _ = members;
-            ensure_thread_for(&st.store, &st.node, &thread_id, "dm", vec![thread_id.clone()]);
+            // File di grup harus jatuh di thread grup yang sama dengan pesan
+            // teks, bukan thread DM dengan pengirim.
+            let room = is_room(&to);
+            let thread_id = if room { to.clone() } else { from.clone() };
+            let kind = if room { "group" } else { "dm" };
+            if room {
+                ensure_thread_named(
+                    &st.store,
+                    &st.node,
+                    &thread_id,
+                    kind,
+                    members.clone().unwrap_or_default(),
+                    "",
+                    "",
+                );
+            } else {
+                ensure_thread_for(&st.store, &st.node, &thread_id, "dm", vec![thread_id.clone()]);
+            }
             let msg = StoredMessage {
                 id,
                 thread_id: thread_id.clone(),
@@ -1614,6 +2080,8 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
                 }),
                 reply_to: None,
                 reactions: Vec::new(),
+                deleted: false,
+                forwarded,
                 queued: false,
             };
             let _ = st.store.save_message(&msg);
@@ -1642,7 +2110,7 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             id,
             from,
             from_name,
-            to: _,
+            to,
             name,
             size,
             path,
@@ -1652,9 +2120,19 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             if is_blocked(&st.store, &from) {
                 return;
             }
+            // Sama seperti offer: file grup masuk ke thread grupnya.
+            let room = is_room(&to);
+            let thread_id = if room { to } else { from.clone() };
             let _ = members;
-            let thread_id = from.clone();
             // pesan sudah dibuat saat offer; sekarang lengkapi path + sha256
+            // (flag "Diteruskan" ikut dari pesan yang dibuat saat offer)
+            let forwarded = st
+                .store
+                .message(&id)
+                .ok()
+                .flatten()
+                .map(|m| m.forwarded)
+                .unwrap_or(false);
             let msg = StoredMessage {
                 id,
                 thread_id: thread_id.clone(),
@@ -1675,6 +2153,8 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
                 }),
                 reply_to: None,
                 reactions: Vec::new(),
+                deleted: false,
+                forwarded,
                 queued: false,
             };
             let _ = st.store.save_message(&msg);
@@ -1732,7 +2212,7 @@ fn handle_event(app: &tauri::AppHandle, st: &AppState, ev: Event) {
             };
             // Di status "Jangan Ganggu" tidak ada popup notifikasi; layar panggilan
             // di app tetap muncul karena panggilan bukan notifikasi.
-            if st.node.status() != Status::Dnd {
+            if st.node.status() != Status::Dnd && read_settings(&st.store).notif_popup {
                 show_notification_popup(&app, &st, &thread_id, "Panggilan suara", &body);
             }
             let _ = app.emit(
@@ -2099,7 +2579,8 @@ mod autostart {
     pub fn set_enabled(enabled: bool) -> Result<(), String> {
         if enabled {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let val = format!("\"{}\"", exe.display());
+            // `--tray`: saat login Dekat tidak memunculkan window, cukup tray.
+            let val = format!("\"{}\" --tray", exe.display());
             let args = ["add", KEY, "/v", VALUE, "/t", "REG_SZ", "/d", val.as_str(), "/f"];
             let out = reg(&args).map_err(|e| e.to_string())?;
             if !out.status.success() {
@@ -2109,6 +2590,20 @@ mod autostart {
             let _ = reg(&["delete", KEY, "/v", VALUE, "/f"]);
         }
         Ok(())
+    }
+
+    /// Entri `Run` buatan versi lama belum memakai `--tray`, jadi Dekat masih
+    /// terbuka di depan saat login. Tulis ulang entri itu sekali di start.
+    pub fn normalize() {
+        if !is_enabled() {
+            return;
+        }
+        let has_flag = reg(&["query", KEY, "/v", VALUE])
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains("--tray"))
+            .unwrap_or(false);
+        if !has_flag {
+            let _ = set_enabled(true);
+        }
     }
 }
 
@@ -2133,7 +2628,7 @@ mod autostart {
             }
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let content = format!(
-                "[Desktop Entry]\nType=Application\nName=Dekat\nExec={}\nX-GNOME-Autostart-enabled=true\n",
+                "[Desktop Entry]\nType=Application\nName=Dekat\nExec={} --tray\nX-GNOME-Autostart-enabled=true\n",
                 exe.display()
             );
             std::fs::write(&path, content).map_err(|e| e.to_string())?;
@@ -2141,6 +2636,20 @@ mod autostart {
             std::fs::remove_file(&path).map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+
+    /// File `.desktop` buatan versi lama belum memakai `--tray`; tulis ulang
+    /// supaya autostart tidak membuka window di depan.
+    pub fn normalize() {
+        let Some(path) = desktop_file() else {
+            return;
+        };
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        if !content.contains("--tray") {
+            let _ = set_enabled(true);
+        }
     }
 }
 
@@ -2152,6 +2661,29 @@ fn autostart_enabled() -> bool {
 #[tauri::command]
 fn set_autostart(enabled: bool) -> Result<(), String> {
     autostart::set_enabled(enabled)
+}
+
+/// Autostart menulis entry dengan `--tray`, jadi Dekat cukup duduk di tray dan
+/// window utama (yang `visible:false` di tauri.conf.json) tidak dibuka.
+fn starts_hidden<I: IntoIterator<Item = String>>(args: I) -> bool {
+    args.into_iter().any(|a| a == "--tray")
+}
+
+#[cfg(test)]
+mod tray_start_tests {
+    use super::*;
+
+    #[test]
+    fn flag_tray_membuat_start_tersembunyi() {
+        assert!(starts_hidden(["--tray".to_string()]));
+        assert!(starts_hidden(["--tray".to_string(), "--lain".to_string()]));
+    }
+
+    #[test]
+    fn buka_manual_tanpa_flag_tetap_menampilkan_window() {
+        assert!(!starts_hidden(Vec::<String>::new()));
+        assert!(!starts_hidden(["--trayy".to_string()]));
+    }
 }
 
 // ---------- update dari GitHub Releases ----------
@@ -2481,6 +3013,9 @@ fn main() {
     // satu mesin" untuk pengujian tetap bisa.
     let dev_multi =
         std::env::var("DEKAT_PORT").is_ok() || std::env::var("DEKAT_DIR").is_ok();
+    // Autostart menambahkan `--tray`: Dekat hidup di tray saja, tanpa
+    // memunculkan window saat login. Dibuka manual = window tampil normal.
+    let start_hidden = starts_hidden(std::env::args().skip(1));
 
     let mut builder = tauri::Builder::default();
     if !dev_multi {
@@ -2494,11 +3029,13 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         // Tombol X menyembunyikan window ke tray, bukan mematikan app. Untuk
-        // benar-benar keluar, pakai menu "Keluar" di tray.
+        // benar-benar keluar, pakai menu "Keluar" di tray. Kalau PIN aktif,
+        // frontend juga dikunci: app yang dibuka lagi harus lewat layar PIN.
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                let _ = window.emit("lc://lock", ());
             }
         })
         .setup(move |app| {
@@ -2544,6 +3081,7 @@ fn main() {
                         "status_idle" => set_status_from_tray(app, Status::Idle),
                         "status_dnd" => set_status_from_tray(app, Status::Dnd),
                         "quit" => {
+                            kill_extra_instances(app);
                             app.exit(0);
                         }
                         _ => {}
@@ -2653,9 +3191,43 @@ fn main() {
                 active: Mutex::new(None),
                 data_dir: dir.clone(),
                 popup_gen: Mutex::new(0),
+                instances: Mutex::new(Vec::new()),
             });
             app.manage(state.clone());
             update_tray_checks(state.node.status());
+
+            // Status "Mendengarkan …": kabari peer lagu yang sedang diputar,
+            // dicek tiap 5 detik. SMTC menunggu jawaban OS (async WinRT), jadi
+            // polling-nya di thread sendiri, bukan di runtime async.
+            {
+                let node = state.node.clone();
+                std::thread::spawn(move || {
+                    let mut last: Option<dekat_core::proto::Listening> = None;
+                    loop {
+                        let now = nowplaying::current();
+                        if now != last {
+                            node.set_listening(now.clone());
+                            // Foto album diambil sekali per ganti lagu, bukan
+                            // tiap polling: panel info user memakainya.
+                            node.set_listening_art(now.as_ref().and_then(|l| {
+                                use base64::{engine::general_purpose::STANDARD as B64, Engine};
+                                let (mime, bytes) = nowplaying::art()?;
+                                if bytes.is_empty() || bytes.len() > 400_000 {
+                                    return None;
+                                }
+                                Some(dekat_core::proto::ListeningArt {
+                                    title: l.title.clone(),
+                                    artist: l.artist.clone(),
+                                    mime,
+                                    data: B64.encode(bytes),
+                                })
+                            }));
+                            last = now;
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                    }
+                });
+            }
 
             // Terapkan blokir yang tersimpan sebelum event pertama datang.
             state.node.set_blocked_list(blocked_ids(&state.store));
@@ -2672,6 +3244,15 @@ fn main() {
                 {
                     let _ = state.store.set_setting("autostart_version", &current_ver);
                 }
+                // Entri autostart lama belum membawa `--tray`.
+                autostart::normalize();
+            }
+
+            // Window utama dibuat tersembunyi di tauri.conf.json, jadi tampilkan
+            // di sini kecuali Dekat dijalankan autostart (`--tray`) yang cukup
+            // duduk di tray sampai user membukanya.
+            if !start_hidden {
+                show_main(app.handle());
             }
 
             // Jendela popup notifikasi: kecil, always-on-top, tanpa fokus.
@@ -2713,6 +3294,7 @@ fn main() {
             open_dm,
             create_group,
             send,
+            forward_message,
             typing,
             set_active,
             mark_read,
@@ -2725,6 +3307,8 @@ fn main() {
             delete_group,
             leave_group,
             delete_conversation,
+            set_thread_pinned,
+            set_thread_archived,
             set_status,
             set_display_name,
             pairing_qr,
@@ -2734,7 +3318,19 @@ fn main() {
             set_my_avatar,
             clear_my_avatar,
             set_setting,
+            pin_enabled,
+            pin_set,
+            pin_clear,
+            pin_check,
+            pin_length,
+            open_apps_settings,
+            instances_info,
+            add_instance,
+            remove_instance,
+            pin_idle_minutes,
+            set_pin_idle,
             peers,
+            peer_art,
             blocked_peers,
             set_blocked,
             send_file,

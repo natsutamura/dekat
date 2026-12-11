@@ -60,6 +60,35 @@ impl Default for Status {
     }
 }
 
+/// Lagu yang sedang diputar peer (baris status "Mendengarkan …" di header chat).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Listening {
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+}
+
+/// Foto album lagu yang sedang diputar. Dikirim terpisah dari `Presence`
+/// supaya presence tetap ringan: sekali per ganti lagu, bukan tiap heartbeat.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ListeningArt {
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    /// MIME thumbnail asli, mis. `image/jpeg`.
+    #[serde(default)]
+    pub mime: String,
+    /// Thumbnail base64 tanpa prefix data URL. Kosong = tidak ada art.
+    #[serde(default)]
+    pub data: String,
+}
+
+impl ListeningArt {
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+}
+
 /// Paket presence. Dikirim tiap [`ANNOUNCE_INTERVAL_SECS`] detik.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Announce {
@@ -72,6 +101,9 @@ pub struct Announce {
     pub port: u16,
     #[serde(default)]
     pub status: Status,
+    /// Lagu yang sedang diputar, kalau ada. Peer versi lama mengabaikannya.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listening: Option<Listening>,
     pub ts: u64,
 }
 
@@ -82,6 +114,12 @@ pub struct ReplyRef {
     pub id: String,
     pub from_name: String,
     pub body: String,
+}
+
+/// Helper serde: jangan kirim field bool yang masih false (hemat byte, dan
+/// peer lama tetap paham frame-nya).
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Frame yang mengalir di koneksi TCP.
@@ -154,6 +192,11 @@ pub enum Frame {
         /// Pesan yang dikutip (kalau ini balasan).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply_to: Option<ReplyRef>,
+        /// Pesan diteruskan dari percakapan lain. Penerima menampilkan label
+        /// "Diteruskan" di atas isi pesan. Default false supaya peer versi lama
+        /// tetap kompatibel.
+        #[serde(default, skip_serializing_if = "is_false")]
+        forwarded: bool,
     },
     /// Reaksi emoji untuk satu pesan. `to` sama seperti Text.
     Reaction {
@@ -212,6 +255,22 @@ pub enum Frame {
     Presence {
         id: String,
         status: Status,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        listening: Option<Listening>,
+    },
+    /// Foto album untuk status "Mendengarkan …" (panel info user). Dikirim
+    /// sekali saat lagu berganti; `data` kosong berarti art dihapus.
+    ListeningArt {
+        id: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        artist: String,
+        #[serde(default)]
+        mime: String,
+        #[serde(default)]
+        data: String,
+        ts: u64,
     },
     /// Tawaran kirim file. `chunks` = jumlah potongan, `size` = byte total.
     FileOffer {
@@ -226,6 +285,9 @@ pub enum Frame {
         ts: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         members: Option<Vec<String>>,
+        /// File ini hasil "Teruskan" dari pesan lain.
+        #[serde(default)]
+        forwarded: bool,
     },
     /// Potongan file (base64). Dikirim berurutan setelah offer diterima.
     FileChunk {
@@ -424,6 +486,7 @@ mod tests {
             room_name: String::new(),
             room_creator: String::new(),
             reply_to: None,
+            forwarded: false,
         };
         let j = serde_json::to_string(&f).unwrap();
         assert!(j.contains("\"t\":\"text\""), "{j}");
@@ -480,13 +543,20 @@ mod tests {
             chunks: 2,
             ts: 1,
             members: None,
+            forwarded: true,
         };
         let j = serde_json::to_string(&f).unwrap();
         assert!(j.contains("\"t\":\"file_offer\""), "{j}");
         let back: Frame = serde_json::from_str(&j).unwrap();
         match back {
-            Frame::FileOffer { size, chunks, .. } => {
+            Frame::FileOffer {
+                size,
+                chunks,
+                forwarded,
+                ..
+            } => {
                 assert_eq!(size, 2048);
+                assert!(forwarded, "flag forwarded hilang di frame file");
                 assert_eq!(chunks, 2);
             }
             other => panic!("salah tipe: {other:?}"),
@@ -502,5 +572,30 @@ mod tests {
         let old = r#"{"v":2,"id":"x","name":"n","fp":"f","os":"linux","port":1,"ts":0}"#;
         let a: Announce = serde_json::from_str(old).unwrap();
         assert_eq!(a.status, Status::Online);
+        assert_eq!(a.listening, None);
+    }
+
+    #[test]
+    fn listening_roundtrip() {
+        let mut a = Announce {
+            v: 2,
+            id: "x".into(),
+            name: "n".into(),
+            fp: "f".into(),
+            os: "linux".into(),
+            port: 1,
+            status: Status::Idle,
+            listening: Some(Listening {
+                title: "Evaluasi".into(),
+                artist: "Hindia".into(),
+            }),
+            ts: 0,
+        };
+        let back: Announce = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        assert_eq!(back.listening, a.listening);
+        // peer tanpa lagu tidak mengirim field kosong di wire
+        a.listening = None;
+        let wire = serde_json::to_string(&a).unwrap();
+        assert!(!wire.contains("listening"));
     }
 }
