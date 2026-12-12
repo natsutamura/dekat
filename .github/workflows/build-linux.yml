@@ -49,11 +49,16 @@ jobs:
           mkdir -p dist
           BIN=target/release/dekat-desktop
           test -x "$BIN"
-          APP=$(find target/release/bundle/appimage -name '*.AppImage' | head -1 || true)
-          DEB=$(find target/release/bundle/deb -name '*.deb' | head -1 || true)
-
           # tar.gz portabel: binary + .desktop + ikon. Inilah yang dipakai PKGBUILD Arch.
           VER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+
+          # Nama file persis dari bundler. Jangan `find -name '*.AppImage'`: direktori
+          # bundle/appimage/tools ikut terambil, dan linuxdeploy-plugin-appimage
+          # (16 MB) pernah terkirim ke rilis sebagai "AppImage Dekat".
+          APP="target/release/bundle/appimage/Dekat_${VER}_amd64.AppImage"
+          DEB="target/release/bundle/deb/Dekat_${VER}_amd64.deb"
+          test -s "$APP"
+          test -s "$DEB"
           PKG=dist/dekat-${VER}-linux-x64
           mkdir -p "$PKG/usr/bin" "$PKG/usr/share/applications" "$PKG/usr/share/icons/hicolor/512x512/apps"
           cp "$BIN" "$PKG/usr/bin/dekat"
@@ -62,8 +67,8 @@ jobs:
           tar -C dist -czf "$PKG.tar.gz" "$(basename "$PKG")"
           rm -rf "$PKG"
 
-          [ -n "$APP" ] && cp "$APP" dist/Dekat-x86_64.AppImage
-          [ -n "$DEB" ] && cp "$DEB" dist/
+          cp "$APP" dist/Dekat-x86_64.AppImage
+          cp "$DEB" dist/
           cp README.md dist/README.md
           ls -l dist
           file dist/* | sed 's/^/  /'
