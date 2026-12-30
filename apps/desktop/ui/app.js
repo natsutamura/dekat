@@ -1513,6 +1513,75 @@ function renderBodyInto(container, text) {
   if (last < src.length) container.appendChild(document.createTextNode(src.slice(last)));
 }
 
+function buildReplyQuote(m) {
+  const r = m.reply_to;
+  const q = h("div", "reply-quote");
+  // Cek nama field id pada objek reply_to
+  const replyId = r.id || r.msg_id || r.message_id || "";
+  const list = S.messages.get(S.active) || [];
+  const orig = replyId
+    ? list.find((x) => String(x.id) === String(replyId))
+    : null;
+  const isImg = !!(
+    orig &&
+    !orig.deleted &&
+    orig.attachment &&
+    isImageAttachment(orig.attachment)
+  );
+
+  if (isImg) {
+    q.classList.add("is-image");
+    const info = h("div", "reply-quote-info");
+    info.appendChild(h("div", "reply-quote-name", r.from_name || ""));
+    info.appendChild(h("div", "reply-quote-text", "Foto"));
+    q.appendChild(info);
+
+    const thumb = h("div", "reply-thumb");
+    const card = imageCard(orig);
+    // Ambil node <img> aslinya supaya teks/tombol kartu tidak ikut masuk
+    const imgEl =
+      card && card.tagName === "IMG" ? card : card?.querySelector?.("img");
+    if (imgEl) {
+      imgEl.removeAttribute("width");
+      imgEl.removeAttribute("height");
+      thumb.appendChild(imgEl);
+    } else if (card) {
+      thumb.appendChild(card);
+    }
+    q.appendChild(thumb);
+  } else {
+    q.appendChild(h("div", "reply-quote-name", r.from_name || ""));
+    q.appendChild(h("div", "reply-quote-text", (r.body || "").slice(0, 120)));
+  }
+
+  // Klik kotak balasan (baik gambar maupun teks) -> scroll ke pesan asal + kedip putih 2 detik
+  if (replyId) {
+    q.classList.add("clickable");
+    q.onclick = (e) => {
+      e.stopPropagation();
+      const box = $("messages");
+      const target = box.querySelector(
+        `.row[data-msg="${CSS.escape(String(replyId))}"]`
+      );
+      if (!target) return;
+
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+
+      // Reset animasi agar tetap berkedip saat diklik ulang
+      target.classList.remove("reply-flash");
+      void target.offsetWidth;
+      target.classList.add("reply-flash");
+
+      clearTimeout(target._flashTimer);
+      target._flashTimer = setTimeout(() => {
+        target.classList.remove("reply-flash");
+      }, 2050);
+    };
+  }
+
+  return q;
+}
+		
 function bubbleRow(m, cont, showSender, group, animate, endsRun) {
   const row = h("div", "row" + (m.mine ? " me" : "") + (cont ? " cont" : "") + (animate ? " anim" : "") + (m.deleted ? " tomb" : ""));
   row.dataset.msg = m.id;
@@ -1564,23 +1633,23 @@ function bubbleRow(m, cont, showSender, group, animate, endsRun) {
     stack.appendChild(tag);
   }
 
-  if (m.reply_to) {
-    const q = h("div", "reply-quote");
-    q.appendChild(h("div", "reply-quote-name", m.reply_to.from_name || ""));
-    q.appendChild(h("div", "reply-quote-text", (m.reply_to.body || "").slice(0, 120)));
-    stack.appendChild(q);
-  }
+  
 
   if (m.attachment) {
+	if (m.reply_to) stack.appendChild(buildReplyQuote(m));
     stack.appendChild(isImageAttachment(m.attachment) ? imageCard(m) : fileCard(m));
   } else {
     const b = h("div", "bubble");
     // Tangkai hanya di pesan terakhir sebuah rangkaian (iMessage/WhatsApp).
     if (endsRun) b.classList.add("tail");
-    renderBodyInto(b, m.body);
+	
+	renderBodyInto(b, m.body);
+	
+	if (m.reply_to) b.prepend(buildReplyQuote(m));
+	
     stack.appendChild(b);
   }
-
+  
   const reactions = m.reactions || [];
   const groups = new Map();
   for (const r of reactions) groups.set(r.emoji, (groups.get(r.emoji) || 0) + 1);
@@ -1598,7 +1667,44 @@ function bubbleRow(m, cont, showSender, group, animate, endsRun) {
     }
     stack.appendChild(rrow);
   }
+  
+// --- Hover Action Bar (muncul di atas bubble saat hover) ---
+const hbar = h("div", "msg-hover-bar");
+const quickEmojis = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+for (const emoji of quickEmojis) {
+	const btn = h("button", "mh-btn", emoji);
+	btn.title = tr("msg.addReaction");
+	btn.onclick = (e) => {
+		e.stopPropagation();
+		toggleReaction(m, emoji);
+	};
+	hbar. appendChild(btn);
+}
+// Garis pemisah tipis
+hbar.appendChild(h("span", "mh-sep"));
 
+// Tombol Balas (Reply)
+const replyBtn = h("button", "mh-btn", "↩");
+replyBtn.title = "Balas";
+replyBtn.onmousedown = (e) => {
+	e.preventDefault();
+	e.stopPropagation();
+	setReplyTo(m);
+	// Kalau tidak ada, buka menu pesan di posisi tombol:
+};
+hbar.appendChild(replyBtn);
+
+// Tombol Lainnya (⋮) - memanggil menu klik kanan yang sudah ada
+const moreBtn = h("button", "mh-btn", "⋮");
+moreBtn.title = "Lainnya";
+moreBtn.onclick = (e) => {
+	e.stopPropagation();
+	showMessageMenu(e, m);
+};
+hbar.appendChild(moreBtn);
+
+stack.appendChild(hbar);
+// --- Akhir Hover Action bar ---
   row.appendChild(stack);
   return row;
 }
