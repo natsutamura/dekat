@@ -168,8 +168,15 @@ body.resizing iframe,body.resizing .messages{pointer-events:none}
 .meta svg.tick{width:calc(11px * var(--scale));height:calc(11px * var(--scale));vertical-align:-1.5px;
                margin-left:1px;opacity:.85}
 
-.reply-quote{max-width:100%;border-left:3px solid var(--accent-contrast,var(--accent));background:rgba(127,127,127,.12);
-             border-radius:8px;padding:4px 8px;margin-bottom:4px;font-size:calc(12px * var(--scale))}
+.reply-quote{
+	max-width:100%;
+	border-left:3px solid var(--accent-contrast,var(--accent));
+	background:rgba(127,127,127,.12);
+             border-radius:8px;
+			 padding:4px 8px;
+			 margin-bottom:4px;
+			 font-size:calc(12px * var(--scale));
+}
 .reply-quote-name{font-weight:600;color:var(--accent-contrast,var(--accent));margin-bottom:1px}
 .reply-quote-text{color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .row.me .reply-quote{background:rgba(255,255,255,.16);border-left-color:#fff}
@@ -590,4 +597,180 @@ body.locked{overflow:hidden}
   .pin-lock.out{animation:none;opacity:0}
   .pin-lock.shake .pin-card{animation:none}
   .pin-key,.pin-dot{transition:none}
+}
+//* Acuan posisi kapsul */
+.row {
+  position: relative;
+}
+
+.row .stack {
+  position: relative;
+  width: fit-content;
+  max-width: 72%;
+}
+
+/* Efek bubble sedikit terang saat mouse tepat di dalam bubble */
+.bubble {
+  transition: filter 0.15s ease;
+}
+
+.bubble:hover {
+  filter: brightness(1.12);
+}
+
+/* Kapsul reaksi: selalu display: flex, sembunyikan lewat visibility + opacity */
+.msg-hover-bar {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: #202225;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  z-index: 30;
+  white-space: nowrap;
+
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(4px);
+
+  /* Saat mouse keluar: tahan 0.25s dulu sebelum memudar 0.15s.
+     visibility baru berubah ke hidden di detik 0.40s, jadi tombol tetap aktif selama transisi. */
+  transition: opacity 0.15s ease 0.25s,
+              transform 0.15s ease 0.25s,
+              visibility 0s linear 0.4s;
+}
+
+/* Jembatan transparan di bawah kapsul untuk menutup celah 4px ke bubble */
+.msg-hover-bar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 8px;
+}
+
+/* Pesan sendiri (.row.me) rata kanan */
+.row.me .msg-hover-bar {
+  left: auto;
+  right: 0;
+}
+
+/* Saat mouse di atas bubble: tunggu 0.35s lalu munculkan kapsul */
+.bubble:hover ~ .msg-hover-bar {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+  transition: opacity 0.15s ease 0.35s,
+              transform 0.15s ease 0.35s,
+              visibility 0s linear 0.35s;
+}
+
+/* Saat mouse masuk ke kapsul: langsung kunci aktif (delay 0s) */
+.msg-hover-bar:hover {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+  transition: opacity 0.1s ease 0s,
+              transform 0.1s ease 0s,
+              visibility 0s linear 0s;
+}
+
+/* Tombol di dalam kapsul */
+.mh-btn {
+  background: transparent;
+  border: none;
+  color: #f1f1f1;
+  font-size: 16px;
+  line-height: 1;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.12s ease, transform 0.12s ease;
+}
+
+.mh-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+  transform: scale(1.12);
+}
+
+.mh-sep {
+  width: 1px;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.15);
+  margin: 0 4px;
+}
+
+.bubble .reply-quote {
+	margin: 0 0 6px 0;
+	padding: 6px 10px;
+	border-radius: 8px;
+	background: rgba(0, 0, 0, 0.22);
+	border-left: 3px solid #2b9cff;
+	max-width: 100%;
+}
+
+.row.me .bubble .reply-quote {
+	background: rgba(0, 0, 0, 0.18);
+	border-left-color: rgba(255, 255, 255, 0.85);
+}
+
+.row.me .bubble .reply-quote-name {
+	color: #ffffff;
+}
+/* Kotak balasan yang bisa diklik */
+.reply-quote.clickable {
+  cursor: pointer;
+  user-select: none;
+}
+
+/* Tata letak kotak balasan saat pesan asal berupa gambar */
+.reply-quote.is-image {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.reply-quote-info {
+  min-width: 0;
+}
+
+.reply-thumb {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  border-radius: 6px;
+  overflow: hidden;
+  pointer-events: none;
+  background: rgba(0, 0, 0, 0.2);
+}
+
+.reply-thumb img {
+  width: 44px !important;
+  height: 44px !important;
+  max-width: none !important;
+  max-height: none !important;
+  object-fit: cover !important;
+  display: block !important;
+  border-radius: 6px;
+}
+
+/* Efek kedip putih lambat 2 detik pada satu baris ruang chat (.row) */
+.row.reply-flash {
+  border-radius: 8px;
+  animation: replyFlash 2s ease-in-out;
+}
+
+@keyframes replyFlash {
+  0%   { background-color: rgba(255, 255, 255, 0); }
+  20%  { background-color: rgba(255, 255, 255, 0.24); }
+  45%  { background-color: rgba(255, 255, 255, 0.04); }
+  70%  { background-color: rgba(255, 255, 255, 0.22); }
+  100% { background-color: rgba(255, 255, 255, 0); }
 }
